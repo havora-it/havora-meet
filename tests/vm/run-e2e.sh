@@ -32,6 +32,8 @@ out=/tmp/e2e-meet-$vmid
 : >"$out-messung.txt"
 ssh_opts="-o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=5"
 sut() { timeout 900 ssh $ssh_opts "root@$ip" "cd /; $*"; }
+# Erstes apply zieht etwa 3,5 GB Images (Jitsi) aus der Test-Registry
+sut_long() { timeout 3600 ssh $ssh_opts "root@$ip" "cd /; $*"; }
 infra() { timeout 300 ssh $ssh_opts "debian@$infra" "$@"; }
 check() {
 	name=$1
@@ -237,7 +239,7 @@ echo "== Einrichtung"
 check "havora validate (keine WARNUNG zu meet)" sh -c "ssh $ssh_opts root@$ip 'havora validate' 2>&1 | tee /dev/stderr | grep -q '^OK' && ! ssh $ssh_opts root@$ip 'havora validate' 2>&1 | grep -Eq 'WARNUNG (meet|turn|proxy)'"
 check "havora apply -n: Quadlets, Firewall, Route, OIDC-Client" sut "havora apply -n >/tmp/plan.txt; for f in havora-meet-prosody.container havora-meet-jvb.container havora-meet-sip.container havora-meet-jigasi.container 50-meet.nft proxy.d/meet.caddy oidc_meet meet_jwt; do grep -q \"\$f\" /tmp/plan.txt || { echo \"fehlt: \$f\"; exit 1; }; done"
 sut "cat /tmp/plan.txt" >"$out-plan.txt" 2>&1
-check "havora apply" sut "havora apply"
+check "havora apply" sut_long "havora apply"
 check "Container der Videokonferenz nach dem ersten apply aktiv" sut "timeout 900 sh -c 'until for c in prosody jicofo jvb web api jigasi sip; do systemctl --user -M hv-meet@ is-active -q havora-meet-\$c.service || exit 1; done; do sleep 5; done'"
 check "Idempotenz: apply -n leer" sut "havora apply -n | grep -qx 'Keine Änderungen.'"
 check "Prosody, Jicofo, Videobridge, Web, meet-api, Jigasi, Asterisk healthy" healthy meet "prosody jicofo jvb web api jigasi sip"
