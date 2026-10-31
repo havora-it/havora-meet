@@ -575,11 +575,9 @@ def step_host(room, hold=0, expect_jigasi=False, ice_addr=None):
     # kommen von außen (run-e2e.sh), solange der Gastgeber wartet
     Path("/root/meet-e2e-ready" if os.geteuid() == 0 else "meet-e2e-ready").write_text(room)
     deadline = time.time() + hold
-    if expect_jigasi:
-        seen = wait_for_jigasi(b, room, deadline)
-        if not seen:
-            fail(f"kein Telefonteilnehmer (Jigasi) in {hold} s im Raum")
-        ok(f"Telefonteilnehmer im Raum: {seen}")
+    # Sofort prüfen, sobald Jicofo Medien anbietet (Gast bzw. Jigasi kommt
+    # dazu): Ohne Antwort (session-accept) räumt die Videobridge den Zugang
+    # nach einer Weile wieder ab
     jingle = session_initiate(b, max(5, deadline - time.time()))
     ufrag, pwd, cands = ice_of(jingle)
     udp = [c for c in cands if c[3] == "udp"]
@@ -593,6 +591,11 @@ def step_host(room, hold=0, expect_jigasi=False, ice_addr=None):
             fail(f"Videobridge {target[0]}:{target[1]} antwortet nicht auf STUN (ICE)")
         ok(f"Videobridge {target[0]}:{target[1]}/udp antwortet auf die ICE-Prüfung "
            f"({'Erfolg' if kind == 0x0101 else 'Fehlerantwort mit Prüfsumme'})")
+    if expect_jigasi:
+        seen = wait_for_jigasi(b, room, deadline)
+        if not seen:
+            fail(f"kein Telefonteilnehmer (Jigasi) in {hold} s im Raum")
+        ok(f"Telefonteilnehmer im Raum: {seen}")
     b.close()
 
 

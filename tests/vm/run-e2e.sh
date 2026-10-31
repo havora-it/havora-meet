@@ -92,9 +92,12 @@ for c in json.load(sys.stdin)["containers"]:
 # Ausdruck des Wiederherstellungsschlüssels (havora-core >= 0.12.0) macht
 # der Test nicht: Diese WARN zählt hier nicht
 recovery='"Havora Wiederherstellung"'
+# Ohne Internet in der Sandbox scheitert fangfrisch (Zusatzsignaturen von
+# havora-antivirus, WARN): zählt hier ebenfalls nicht
+fangfrisch='"Havora Virensignaturen"'
 status_green() {
 	for _ in $(seq 24); do
-		ssh $ssh_opts root@$ip "! /usr/lib/check_mk_agent/local/havora | grep -E '^[123] ' | grep -v '$recovery'" && return 0
+		ssh $ssh_opts root@$ip "! /usr/lib/check_mk_agent/local/havora | grep -E '^[123] ' | grep -v '$recovery' | grep -v '$fangfrisch'" && return 0
 		sleep 10
 	done
 	ssh $ssh_opts root@$ip /usr/lib/check_mk_agent/local/havora | grep -E '^[123] '
@@ -198,9 +201,12 @@ nmap_extern() {
 		udp=\$(grep -o '[0-9]*/[a-z|]*/udp' /tmp/nmapu.txt | xargs)
 		echo \"MESSUNG nmap IPv4 UDP (Auswahl): \$udp\"
 		echo \"\$udp\" | grep -q '3478/open/' || rc=1
-		# offen ohne Antwort (Videobridge nur mit ICE-Zugang, RTP nur im Gespräch)
-		# bzw. gesperrt (SIP, Jigasi, NTP, Kerberos, LDAP): keine Ablehnung
-		for p in 10000 22000 22050 5060 5062 5063 5065 5070 22100 123 88 389; do echo \"\$udp\" | grep -q \"\$p/open|filtered/\" || rc=1; done
+		# offen ohne Antwort (Videobridge nur mit ICE-Zugang) bzw. gesperrt (SIP,
+		# Jigasi, NTP, Kerberos, LDAP): keine Ablehnung
+		for p in 10000 5060 5062 5063 5065 5070 22100 123 88 389; do echo \"\$udp\" | grep -q \"\$p/open|filtered/\" || rc=1; done
+		# RTP-Bereich offen, aber außerhalb eines Gesprächs lauscht niemand:
+		# Ablehnung (closed) statt Sperre
+		for p in 22000 22050; do echo \"\$udp\" | grep -q \"\$p/closed/\" || rc=1; done
 		exit \$rc"
 }
 
@@ -248,7 +254,7 @@ check "Caddy healthy" healthy proxy caddy
 check "Zertifikat *.$domain von der ACME-CA" pc zertifikat
 check "Wurzel der Test-CA im Host" sut "cp /root/e2e-acme-root.pem /usr/local/share/ca-certificates/e2e-acme.crt && update-ca-certificates >/dev/null"
 check "AD-Gruppe havora-meet-users angelegt (havora-meet-groups.timer)" sut "systemctl is-active -q havora-meet-groups.timer && timeout 900 sh -c 'until samba-tool group show havora-meet-users 2>/dev/null | grep -q \"Konferenzen eröffnen\"; do sleep 10; done'"
-check "Ports: 5222/5280/8095/8096/8097/8099 nur 127.0.0.1, UDP 10000 offen; Firewall-Snippet" sut "ss -Htln | awk '{print \$4}' | grep -E ':(5222|5280|8095|8096|8097|8099)\$' | sort -u | tr '\\n' ' ' | tee /dev/stderr | grep -qx '127.0.0.1:5222 127.0.0.1:5280 127.0.0.1:8095 127.0.0.1:8096 127.0.0.1:8097 127.0.0.1:8099 ' && ss -Huln | grep -q ':10000 ' && nft list set inet host public_udp | grep -q '10000' && nft list set inet host public_udp | grep -q '22000-22099' && ! nft list set inet host public_tcp | grep -Eq '506[0-9]'"
+check "Ports: 5222/5280/8095/8096/8097/8099 nur 127.0.0.1, UDP 10000 offen; Firewall-Snippet" sut "ss -Htln | awk '{print \$4}' | grep -E ':(5222|5280|8095|8096|8097|8099)\$' | sed 's/^\[::ffff:\(.*\)\]/\1/' | sort -u | tr '\\n' ' ' | tee /dev/stderr | grep -qx '127.0.0.1:5222 127.0.0.1:5280 127.0.0.1:8095 127.0.0.1:8096 127.0.0.1:8097 127.0.0.1:8099 ' && ss -Huln | grep -q ':10000 ' && nft list set inet host public_udp | grep -q '10000' && nft list set inet host public_udp | grep -q '22000-22099' && ! nft list set inet host public_tcp | grep -Eq '506[0-9]'"
 check "Container: read-only, keine Capabilities, Speichergrenzen" containers_locked
 check "Secrets nur für hv-meet (0600)" sut "for f in prosody.env jicofo.env jvb.env jigasi.env api/api.json asterisk/pjsip.conf; do test \"\$(stat -c '%a %U' /srv/hv/meet/\$f)\" = '600 hv-meet' || { echo \$f; exit 1; }; done"
 check "Asterisk: Nebenstelle 4977 bei der Test-Telefonanlage angemeldet, Jigasi bei Asterisk" registered
@@ -282,7 +288,7 @@ check "Jigasi-Log: Raum aus X-Room-Name, Konferenz beigetreten" sut "journalctl 
 check "Falsche PIN: dreimal abgewiesen, keine Konferenz" sut "podman exec e2e-pbx asterisk -rx 'channel originate PJSIP/4977 extension 11111111@caller' >/dev/null; sleep 75; journalctl -q -t asterisk --since '-2min' | grep -c 'PIN ungültig' | grep -qx 3"
 check "SIP von außen nicht erreichbar (OPTIONS ohne Antwort)" sip_closed
 check "Alle HTTPS-Seiten (meet, sso, admin 403, unbekannt 404)" https_pages
-check "nmap von außen: TCP nur 80/443/3478/5349, UDP-Medien ohne SIP" nmap_extern
+check "nmap von außen: TCP nur 80/443/3478/5349; UDP 10000, RTP-Bereich offen; SIP, Jigasi gesperrt" nmap_extern
 check "CrowdSec: Collection crowdsecurity/asterisk, Erfassung aus dem Journal" sut "cscli collections list -o raw | grep -q 'crowdsecurity/asterisk' && test -f /etc/crowdsec/acquis.d/havora-meet.yaml && cscli metrics show acquisition 2>/dev/null | grep -q 'journalctl:journalctl-CONTAINER_NAME=havora-meet-sip'"
 check "Keine Sperre für den Test-Client (192.0.2.7)" sut "! cscli decisions list -o raw | grep -q '192.0.2.7'"
 check "Speicher nach den Prüfungen" memory "nach Prüfungen"
