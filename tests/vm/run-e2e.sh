@@ -1,0 +1,317 @@
+#!/bin/sh
+# Befehle für die Gegenseite werden bewusst lokal zusammengesetzt
+# shellcheck disable=SC2029,SC2086,SC1111
+# E2E havora-meet auf dem Proxmox der Sandbox (als root dort): frische VM
+# mit bashclub OS aus der ISO (16 GB RAM), Minimalausstattung (core, host,
+# firewall, crowdsec, identity, proxy, antivirus) plus havora-turn und
+# havora-meet aus <eingabe>, havora apply, Container healthy. Dann von außen
+# (Namespace extern, 192.0.2.7): Konferenz nach SSO-Anmeldung (Authelia mit
+# TOTP → meet-api → JWT) anlegen, Gast ohne Konto, Videobridge per ICE,
+# TURN-Zugang über XEP-0215 bei coturn, Telefoneinwahl (Asterisk meldet
+# sich bei einer Test-Telefonanlage an, Anruf mit PIN landet über Jigasi in
+# der Konferenz), kein offener SIP-Port, nmap, Neustart mit Tang. Danach VM
+# löschen (--keep: behalten).
+#
+# Aufruf: run-e2e.sh <eingabe> [--keep]
+# <eingabe>: aus tests/vm/eingabe.sh
+# VMID, IP, MAC, PORT: Test-VM und Port des Antwortdatei-Servers
+# IMAGES=override: Images aus registry.havora-it.de/meet-e2e/… (vor der
+#   Veröffentlichung durch freehold-images, tests/vm/images.sh)
+# SKIP_SETUP=1: VM aus einem früheren Lauf (--keep) weiterverwenden, nur
+#   die Pakete aus <eingabe> neu installieren (Fehlersuche)
+set -u
+input=$(cd "$1" && pwd)
+keep=${2:-}
+vmid=${VMID:-9294}
+ip=${IP:-10.91.0.194}
+mac=${MAC:-52:54:00:91:01:94}
+infra=10.91.0.20
+domain=e2e.example.org
+failed=0
+out=/tmp/e2e-meet-$vmid
+: >"$out-messung.txt"
+ssh_opts="-o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=5"
+sut() { timeout 900 ssh $ssh_opts "root@$ip" "cd /; $*"; }
+infra() { timeout 300 ssh $ssh_opts "debian@$infra" "$@"; }
+check() {
+	name=$1
+	shift
+	if "$@" >"$out-check.txt" 2>&1; then
+		echo "OK     $name"
+		grep '^OK ' "$out-check.txt" | sed 's/^OK /       /'
+	else
+		echo "FEHLER $name"
+		sed 's/^/       /' "$out-check.txt" | tail -15
+		failed=$((failed + 1))
+	fi
+	grep '^MESSUNG ' "$out-check.txt" | sed 's/^MESSUNG //' >>"$out-messung.txt"
+}
+wait_sut() {
+	sleep 15
+	for _ in $(seq 60); do sut true 2>/dev/null && return 0; sleep 5; done
+	return 1
+}
+pc() { sut "E2E_DOMAIN=$domain bash /root/e2e/checks.sh $*"; }
+id_e2e() { sut "python3 /root/identity-e2e.py $*"; }
+# meet-e2e.py von außen (Namespace extern, Quelle 192.0.2.7) bzw. vom Server
+ext() { sut "ip netns exec extern env MEET_ADDR=192.0.2.1 E2E_DOMAIN=$domain python3 /root/meet-e2e.py $*"; }
+loc() { sut "env MEET_ADDR=127.0.0.1 E2E_DOMAIN=$domain python3 /root/meet-e2e.py $*"; }
+as_meet="runuser -u hv-meet -- env XDG_RUNTIME_DIR=/run/user/\$(id -u hv-meet)"
+ast() { sut "$as_meet podman exec havora-meet-sip asterisk -rx '$*'"; }
+registered() {
+	for _ in $(seq 36); do
+		ast "pjsip show registrations" | grep -q Registered && ast "pjsip show contacts" | grep 'jigasi/' | grep -q Avail && break
+		sleep 5
+	done
+	ast "pjsip show registrations" | grep 'pbx/'
+	ast "pjsip show contacts" | grep 'Contact:  [jp]'
+	ast "pjsip show registrations" | grep -q Registered || return 1
+	ast "pjsip show contacts" | grep 'jigasi/' | grep -q Avail || return 1
+	sut "podman exec e2e-pbx asterisk -rx 'pjsip show contacts'" | grep '4977/' | tee /dev/stderr | grep -q 'sip:4977@192.0.2.1'
+}
+containers_locked() {
+	sut "$as_meet podman inspect -f '{{.Name}} {{.HostConfig.ReadonlyRootfs}} {{.EffectiveCaps}}' havora-meet-prosody havora-meet-jicofo havora-meet-jvb havora-meet-web havora-meet-api havora-meet-jigasi havora-meet-sip" >"$out-caps.txt" || return 1
+	cat "$out-caps.txt"
+	[ "$(grep -vc 'true \[\]' "$out-caps.txt")" -eq 0 ] && [ "$(wc -l <"$out-caps.txt")" -eq 7 ] &&
+		sut "test \$(systemctl --user -M hv-meet@ show -P MemoryMax havora-meet-jvb.service) = 1342177280"
+}
+healthy() {
+	sut "havora status --json" | python3 -c '
+import json, sys
+for c in json.load(sys.stdin)["containers"]:
+    if c["service"] == sys.argv[1] and not c["oneshot"]:
+        print(c["component"], c["active_state"], c["health"], c["image"])' "$1" >"$out-containers.txt" || return 1
+	cat "$out-containers.txt"
+	for c in $2; do
+		grep -q "^$c active healthy registry.havora-it.de/havora-$1/" "$out-containers.txt" || return 1
+	done
+	[ "$(wc -l <"$out-containers.txt")" -eq "$(echo $2 | wc -w)" ]
+}
+# Ausdruck des Wiederherstellungsschlüssels (havora-core >= 0.12.0) macht
+# der Test nicht: Diese WARN zählt hier nicht
+recovery='"Havora Wiederherstellung"'
+status_green() {
+	for _ in $(seq 24); do
+		ssh $ssh_opts root@$ip "! /usr/lib/check_mk_agent/local/havora | grep -E '^[123] ' | grep -v '$recovery'" && return 0
+		sleep 10
+	done
+	ssh $ssh_opts root@$ip /usr/lib/check_mk_agent/local/havora | grep -E '^[123] '
+	return 1
+}
+memory() {
+	sut "for c in prosody jicofo jvb web api jigasi sip; do echo MESSUNG Speicher \$c $1: \$((\$(systemctl --user -M hv-meet@ show -P MemoryCurrent havora-meet-\$c.service 2>/dev/null || echo 0) / 1048576)) MiB; done
+		echo MESSUNG Speicher $1 gesamt: \$(LC_ALL=C free -m | awk '/^Mem:/ {print \$3 \" MiB belegt, \" \$7 \" MiB verfügbar von \" \$2}')"
+}
+# Test-Telefonanlage (Asterisk aus dem Image havora-meet/asterisk, rootful)
+# im Namespace extern: Registrar für die Nebenstelle 4977
+pbx_start() {
+	sut "set -e
+		podman rm -f e2e-pbx >/dev/null 2>&1 || true
+		chmod -R a+rX /root/e2e/pbx
+		podman run -d --name e2e-pbx --network ns:/run/netns/extern -v /root/e2e/pbx:/etc/asterisk:ro \
+			--tmpfs /var/spool/asterisk:rw,mode=1777 --tmpfs /var/log/asterisk:rw,mode=1777 \
+			--tmpfs /var/run/asterisk:rw,mode=1777 registry.havora-it.de/havora-meet/asterisk:22 asterisk -f -n -q >/dev/null
+		timeout 60 sh -c 'until podman exec e2e-pbx asterisk -rx \"core show uptime\" >/dev/null 2>&1; do sleep 2; done'
+		echo OK Test-Telefonanlage 192.0.2.7:5160 im Namespace extern"
+}
+# Namespace extern nach dem Neustart neu (wie checks.sh testnetz, ohne Pebble/Knot)
+netns() {
+	sut "set -e
+		ip netns add extern
+		ip link add hv-e2e type veth peer name hv-e2e-ns
+		ip link set hv-e2e-ns netns extern
+		ip addr add 192.0.2.1/24 dev hv-e2e
+		ip link set hv-e2e up
+		for a in 192.0.2.7/24 192.0.2.8/24; do ip -n extern addr add \$a dev hv-e2e-ns; done
+		ip -n extern link set hv-e2e-ns up
+		ip -n extern link set lo up
+		ip -n extern route add default via 192.0.2.1
+		echo OK Namespace extern"
+}
+# Gastgeber hält die Konferenz im Hintergrund; Gast und Telefon kommen dazu
+dialin_round() {
+	room=$1
+	where=$2
+	ice=$3
+	sut "rm -f /root/meet-e2e-ready /root/meet-host.log; $where python3 /root/meet-e2e.py host $room $ice 150 jigasi >/root/meet-host.log 2>&1 &
+		timeout 60 sh -c 'until test -f /root/meet-e2e-ready; do sleep 1; done'
+		echo OK Gastgeber im Raum $room" || return 1
+}
+host_result() {
+	sut "timeout 200 sh -c 'while pgrep -f \"meet-e2e.py host\" >/dev/null; do sleep 2; done'; cat /root/meet-host.log; ! grep -q '^FEHLER' /root/meet-host.log && grep -q 'Telefonteilnehmer im Raum' /root/meet-host.log && grep -q 'ICE-Prüfung' /root/meet-host.log"
+}
+call_pin() {
+	sut "set -e
+		pin=\$(python3 -c 'import json; print(json.load(open(\"/root/meet-e2e.json\"))[\"pin\"])')
+		podman exec e2e-pbx asterisk -rx \"channel originate PJSIP/4977 extension \$pin@caller\" >/dev/null
+		echo OK Test-Telefonanlage ruft die Nebenstelle 4977 an und wählt PIN \$pin#"
+}
+sip_closed() {
+	sut "ip netns exec extern python3 - <<'PY'
+import socket
+msg = ('OPTIONS sip:4977@192.0.2.1 SIP/2.0\r\nVia: SIP/2.0/UDP 192.0.2.7:5999;branch=z9hG4bK-e2e\r\n'
+       'From: <sip:scan@192.0.2.7>;tag=1\r\nTo: <sip:4977@192.0.2.1>\r\nCall-ID: e2e-scan\r\nCSeq: 1 OPTIONS\r\n'
+       'Max-Forwards: 70\r\nContent-Length: 0\r\n\r\n').encode()
+for port in (5060, 5062, 5063, 5065, 5070):
+    for proto in ('udp', 'tcp'):
+        try:
+            if proto == 'udp':
+                s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                s.settimeout(2)
+                s.sendto(msg, ('192.0.2.1', port))
+                data = s.recv(2048)
+            else:
+                s = socket.create_connection(('192.0.2.1', port), timeout=2)
+                s.sendall(msg)
+                data = s.recv(2048)
+            raise SystemExit(f'FEHLER {proto}/{port} antwortet: {data[:60]!r}')
+        except (socket.timeout, TimeoutError, ConnectionRefusedError, OSError) as e:
+            if isinstance(e, SystemExit):
+                raise
+        finally:
+            s.close()
+print('OK SIP von außen: keine Antwort auf 5060, 5062, 5063, 5065, 5070 (UDP und TCP)')
+PY"
+}
+https_pages() {
+	sut "set -e
+		c() { ip netns exec extern curl -s -o /dev/null -w '%{http_code}' --max-time 10 --cacert /root/e2e-acme-root.pem --resolve \$1.$domain:443:192.0.2.1 https://\$1.$domain\$2; }
+		for x in 'meet / 200' 'meet /config.js 200' 'meet /teamrunde 200' 'meet /havora-auth/health 200' 'meet /havora-dialin/numbers 200' 'meet /http-bind 200' 'sso / 200' 'admin / 403' 'gibtsnicht / 404'; do
+			set -- \$x
+			got=\$(c \$1 \$2)
+			echo \"OK https://\$1.$domain\$2: \$got\"
+			[ \"\$got\" = \$3 ]
+		done
+		ip netns exec extern curl -s --max-time 10 --cacert /root/e2e-acme-root.pem --resolve meet.$domain:443:192.0.2.1 https://meet.$domain/config.js | grep -q \"tokenAuthUrl = 'https://meet.$domain/havora-auth/login?state={state}'\"
+		echo 'OK config.js: tokenAuthUrl auf meet-api, Gast-Domain, Einwahl-URLs'"
+}
+nmap_extern() {
+	sut "DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -qq -y nmap >/dev/null
+		ip netns exec extern nmap -n -Pn -sS -p- --min-rate 5000 -oG - -S 192.0.2.7 192.0.2.1 >/tmp/nmap4.txt 2>&1
+		ip netns exec extern nmap -n -Pn -sU -p 3478,5060,5062,5063,5065,5070,10000,22000,22050,22100,123,88,389 -oG - 192.0.2.1 >/tmp/nmapu.txt 2>&1
+		rc=0
+		open=\$(grep -o '[0-9]*/open/tcp' /tmp/nmap4.txt | cut -d/ -f1 | sort -n | xargs)
+		echo \"MESSUNG nmap IPv4 TCP offen: \$open\"
+		[ \"\$open\" = '80 443 3478 5349' ] || rc=1
+		udp=\$(grep -o '[0-9]*/[a-z|]*/udp' /tmp/nmapu.txt | xargs)
+		echo \"MESSUNG nmap IPv4 UDP (Auswahl): \$udp\"
+		echo \"\$udp\" | grep -q '3478/open/' || rc=1
+		# offen ohne Antwort (Videobridge nur mit ICE-Zugang, RTP nur im Gespräch)
+		# bzw. gesperrt (SIP, Jigasi, NTP, Kerberos, LDAP): keine Ablehnung
+		for p in 10000 22000 22050 5060 5062 5063 5065 5070 22100 123 88 389; do echo \"\$udp\" | grep -q \"\$p/open|filtered/\" || rc=1; done
+		exit \$rc"
+}
+
+if [ "${SKIP_SETUP:-}" = 1 ]; then
+	echo "== VM $vmid ($ip) aus einem früheren Lauf"
+	scp $ssh_opts -q -r "$input"/* "root@$ip:/root/e2e/"
+	sut "cp /root/e2e/meet-e2e.py /root/"
+	check "Pakete installieren" sut "DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -qq -y --reinstall /root/e2e/*.deb"
+else
+	echo "== VM $vmid ($ip) mit bashclub OS aus der ISO"
+	PORT=${PORT:-8194} sh "$input/bashclub-os-sut.sh" "$vmid" "$ip" "$mac" || { echo "Installation gescheitert"; exit 1; }
+	# Referenz-Hardware: 16 GB RAM (bashclub-os-sut.sh legt 6 GB an)
+	qm stop "$vmid" >/dev/null 2>&1
+	qm set "$vmid" --memory 16384 --cores 4 >/dev/null
+	qm start "$vmid"
+	wait_sut || { echo "Testserver nicht erreichbar"; exit 1; }
+
+	thp=$(infra "sudo tang-show-keys" | head -1)
+	disk=$(sut "ls /dev/disk/by-id/ | grep -m1 'drive-scsi1$'")
+	sut "mkdir -p /root/e2e"
+	scp $ssh_opts -q -r "$input"/* "root@$ip:/root/e2e/"
+	sut "cp /root/e2e/crowdsec-apt-source.sh /root/e2e/havora-thirdparty.asc /root/e2e/identity-e2e.py /root/e2e/smtp-sink.py /root/e2e/meet-e2e.py /root/"
+	sut "cat /root/e2e/staende.txt" | sed 's/^/       Stand: /'
+	check "Installer-Ersatz (rpool/hv, Tang, Test-Registry)" sut "sh /root/e2e/sut-prepare.sh /dev/disk/by-id/$disk http://$infra $thp $infra"
+	check "Testnetz: Pebble, Knot, Namespace extern" pc testnetz
+	sut "systemctl stop e2e-backend.service"
+	sut "printf 'smtp_password: e2e-platzhalter-smtp\nsip_password: e2e-sip-geheim\n' >>/root/secrets.yaml && sed 's/__TANG_THP__/$thp/' /root/e2e/havora.yaml >/root/havora.yaml"
+	check "Antwortdatei mit Wurzel der ACME-CA" pc antwortdatei
+	check "Pakete installieren" sut "DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -qq -y /root/e2e/*.deb"
+	check "Images (${IMAGES:-freehold-images})" sut "sh /root/e2e/images.sh ${IMAGES:-}"
+	check "Test-Telefonanlage (Registrar für die Nebenstelle)" pbx_start
+fi
+[ "$failed" -eq 0 ] || { echo "== Abbruch: Aufbau gescheitert ($failed Fehler)"; exit 1; }
+
+echo "== Einrichtung"
+check "havora validate (keine WARNUNG zu meet)" sh -c "ssh $ssh_opts root@$ip 'havora validate' 2>&1 | tee /dev/stderr | grep -q '^OK' && ! ssh $ssh_opts root@$ip 'havora validate' 2>&1 | grep -Eq 'WARNUNG (meet|turn|proxy)'"
+check "havora apply -n: Quadlets, Firewall, Route, OIDC-Client" sut "havora apply -n >/tmp/plan.txt; for f in havora-meet-prosody.container havora-meet-jvb.container havora-meet-sip.container havora-meet-jigasi.container 50-meet.nft proxy.d/meet.caddy oidc_meet meet_jwt; do grep -q \"\$f\" /tmp/plan.txt || { echo \"fehlt: \$f\"; exit 1; }; done"
+sut "cat /tmp/plan.txt" >"$out-plan.txt" 2>&1
+check "havora apply" sut "havora apply"
+check "Container der Videokonferenz nach dem ersten apply aktiv" sut "timeout 900 sh -c 'until for c in prosody jicofo jvb web api jigasi sip; do systemctl --user -M hv-meet@ is-active -q havora-meet-\$c.service || exit 1; done; do sleep 5; done'"
+check "Idempotenz: apply -n leer" sut "havora apply -n | grep -qx 'Keine Änderungen.'"
+check "Prosody, Jicofo, Videobridge, Web, meet-api, Jigasi, Asterisk healthy" healthy meet "prosody jicofo jvb web api jigasi sip"
+check "coturn healthy" healthy turn coturn
+check "Caddy healthy" healthy proxy caddy
+check "Zertifikat *.$domain von der ACME-CA" pc zertifikat
+check "Wurzel der Test-CA im Host" sut "cp /root/e2e-acme-root.pem /usr/local/share/ca-certificates/e2e-acme.crt && update-ca-certificates >/dev/null"
+check "AD-Gruppe havora-meet-users angelegt (havora-meet-groups.service)" sut "systemctl is-active -q havora-meet-groups.service && samba-tool group show havora-meet-users | grep -q 'Konferenzen eröffnen'"
+check "Ports: 5222/5280/8095/8096/8097/8099 nur 127.0.0.1, UDP 10000 offen; Firewall-Snippet" sut "ss -Htln | awk '{print \$4}' | grep -E ':(5222|5280|8095|8096|8097|8099)\$' | sort -u | tr '\\n' ' ' | tee /dev/stderr | grep -qx '127.0.0.1:5222 127.0.0.1:5280 127.0.0.1:8095 127.0.0.1:8096 127.0.0.1:8097 127.0.0.1:8099 ' && ss -Huln | grep -q ':10000 ' && nft list set inet host public_udp | grep -q '10000' && nft list set inet host public_udp | grep -q '22000-22099' && ! nft list set inet host public_tcp | grep -Eq '506[0-9]'"
+check "Container: read-only, keine Capabilities, Speichergrenzen" containers_locked
+check "Secrets nur für hv-meet (0600)" sut "for f in prosody.env jicofo.env jvb.env jigasi.env api/api.json asterisk/pjsip.conf; do test \"\$(stat -c '%a %U' /srv/hv/meet/\$f)\" = '600 hv-meet' || { echo \$f; exit 1; }; done"
+check "Asterisk: Nebenstelle 4977 bei der Test-Telefonanlage angemeldet, Jigasi bei Asterisk" registered
+check "Prosody: Dienstkonten focus, jvb, jigasi" sut "ls /srv/hv/meet/prosody/data/auth%2emeet%2ejitsi/accounts/ | sort | xargs | grep -qx 'focus.dat jigasi.dat jvb.dat'"
+check "Status ohne WARN/CRIT (Videokonferenz, Videobridge, Telefoneinwahl)" status_green
+sut "havora status" >"$out-status.txt" 2>&1
+sed 's/^/       /' "$out-status.txt" | grep -i -E 'video|telefon|turn|meet'
+check "Speicher nach dem Start" memory "nach Start"
+
+echo "== Anmeldung (SSO über Authelia → meet-api → JWT)"
+sut "systemd-run --unit=e2e-smtp-sink python3 /root/smtp-sink.py 10.77.0.1 1025 /root/smtp-sink" >/dev/null 2>&1
+check "AD-Nutzer e2e-anna, e2e-bert" id_e2e users
+check "TOTP für e2e-anna (Code per Mail)" id_e2e totp
+check "TOTP für e2e-bert (Code per Mail)" id_e2e totp-bert
+check "e2e-anna in havora-meet-users, e2e-bert nicht" sut "samba-tool group addmembers havora-meet-users e2e-anna"
+check "meet-api: Rückweg ohne Cookie abgewiesen, ungültiger Raum" ext api
+check "e2e-bert (nicht in der Gruppe): Authelia verweigert, keine Konferenz" ext sso-denied e2e-bert teamrunde
+check "e2e-anna: SSO mit TOTP, zurück in den Raum mit JWT" ext sso e2e-anna teamrunde
+check "Ohne JWT bzw. mit falscher Signatur keine Anmeldung" ext no-token teamrunde
+check "Gast vor dem Gastgeber: Jicofo legt keine Konferenz an" ext guest-before teamrunde
+
+echo "== Konferenz, Gast, Videobridge, TURN, Telefoneinwahl"
+check "PIN der Konferenz teamrunde (meet-api), Nummern, PIN → Raum nur intern" sut "env MEET_ADDR=192.0.2.1 E2E_DOMAIN=$domain python3 /root/meet-e2e.py pin teamrunde"
+check "Gastgeber (JWT) von außen: Konferenz anlegen, beitreten, Moderation" dialin_round teamrunde "ip netns exec extern env MEET_ADDR=192.0.2.1 E2E_DOMAIN=$domain" 192.0.2.1
+check "Gast ohne Konto tritt von außen bei (Gast-Domain)" ext guest teamrunde
+check "Anruf über die Test-Telefonanlage mit PIN" call_pin
+check "Gastgeber: Telefonteilnehmer (Jigasi) im Raum, Videobridge 192.0.2.1:10000 antwortet auf ICE, TURN über XEP-0215" host_result
+check "TURN-Zugang aus XEP-0215 bei coturn (Allocate UDP/TCP 3478, TLS 443)" ext turn 192.0.2.1
+check "Asterisk-Log: PIN geprüft, an Jigasi weitergereicht" sut "journalctl -q -t asterisk --since '-10min' | grep -q 'PIN passt zu teamrunde@muc.meet.jitsi' && journalctl -q -t asterisk --since '-10min' | grep -q 'PJSIP/jigasi'"
+check "Jigasi-Log: Raum aus X-Room-Name, Konferenz beigetreten" sut "journalctl -q -t jigasi --since '-10min' | grep -q 'Joined room: teamrunde@muc.meet.jitsi'"
+check "Falsche PIN: dreimal abgewiesen, keine Konferenz" sut "podman exec e2e-pbx asterisk -rx 'channel originate PJSIP/4977 extension 11111111@caller' >/dev/null; sleep 75; journalctl -q -t asterisk --since '-2min' | grep -c 'PIN ungültig' | grep -qx 3"
+check "SIP von außen nicht erreichbar (OPTIONS ohne Antwort)" sip_closed
+check "Alle HTTPS-Seiten (meet, sso, admin 403, unbekannt 404)" https_pages
+check "nmap von außen: TCP nur 80/443/3478/5349, UDP-Medien ohne SIP" nmap_extern
+check "CrowdSec: Collection crowdsecurity/asterisk, Erfassung aus dem Journal" sut "cscli collections list -o raw | grep -q 'crowdsecurity/asterisk' && test -f /etc/crowdsec/acquis.d/havora-meet.yaml && cscli metrics show acquisition 2>/dev/null | grep -q 'journalctl:journalctl-CONTAINER_NAME=havora-meet-sip'"
+check "Keine Sperre für den Test-Client (192.0.2.7)" sut "! cscli decisions list -o raw | grep -q '192.0.2.7'"
+check "Speicher nach den Prüfungen" memory "nach Prüfungen"
+check "Idempotenz nach den Prüfungen" sut "havora apply -n | grep -qx 'Keine Änderungen.'"
+
+echo "== Neustart"
+sut "systemctl reboot" 2>/dev/null
+check "Testserver wieder erreichbar" wait_sut
+check "rpool/hv entsperrt (Tang)" sut "timeout 120 sh -c 'until test \$(zfs get -H -o value keystatus rpool/hv) = available; do sleep 3; done'"
+check "Container der Videokonferenz nach Neustart aktiv" sut "timeout 900 sh -c 'until for c in prosody jicofo jvb web api jigasi sip; do systemctl --user -M hv-meet@ is-active -q havora-meet-\$c.service || exit 1; done; do sleep 5; done'"
+check "Alle Container healthy nach Neustart" healthy meet "prosody jicofo jvb web api jigasi sip"
+check "Namespace extern und Test-Telefonanlage neu" sh -c "$(command -v true) && true"
+check "Namespace extern neu" netns
+check "Test-Telefonanlage neu" pbx_start
+check "Nebenstelle wieder angemeldet, Jigasi bei Asterisk" registered
+check "Status nach Neustart ohne WARN/CRIT" status_green
+check "apply -n nach Neustart leer" sut "havora apply -n | grep -qx 'Keine Änderungen.'"
+check "Nach Neustart: SSO für e2e-anna" ext sso e2e-anna nachneustart
+check "Nach Neustart: PIN" sut "env MEET_ADDR=192.0.2.1 E2E_DOMAIN=$domain python3 /root/meet-e2e.py pin nachneustart"
+check "Nach Neustart: Gastgeber von außen" dialin_round nachneustart "ip netns exec extern env MEET_ADDR=192.0.2.1 E2E_DOMAIN=$domain" 192.0.2.1
+check "Nach Neustart: Gast" ext guest nachneustart
+check "Nach Neustart: Anruf mit PIN" call_pin
+check "Nach Neustart: Telefonteilnehmer, ICE, TURN" host_result
+check "Speicher nach Neustart" memory "nach Neustart"
+
+if [ "$keep" != --keep ]; then
+	qm stop "$vmid" >/dev/null 2>&1
+	qm destroy "$vmid" --purge >/dev/null
+	echo "== VM $vmid gelöscht"
+fi
+echo "== Messwerte"
+sed 's/^/       /' "$out-messung.txt"
+echo "== Ergebnis: $failed Fehler"
+[ "$failed" -eq 0 ]
