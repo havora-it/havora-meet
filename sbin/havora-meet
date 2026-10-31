@@ -1,0 +1,64 @@
+#!/usr/bin/python3
+"""havora-meet: Werkzeug des Moduls meet (Videokonferenz) auf dem Host.
+
+  havora-meet groups        AD-Gruppen aus meet.access.user_groups anlegen,
+                            falls sie fehlen (havora-meet-groups.service)
+  havora-meet pin <raum>    Konferenz-PIN eines Raums anzeigen bzw. anlegen
+                            (Telefoneinwahl), z. B. für Einladungen
+"""
+import json
+import subprocess
+import sys
+import urllib.parse
+import urllib.request
+
+GROUPS = "/etc/havora/meet-groups.json"
+SAMBA_EXEC = "/usr/sbin/havora-samba-exec"
+API = "http://127.0.0.1:8096"
+
+
+def groups():
+    with open(GROUPS) as f:
+        cfg = json.load(f)
+    created = []
+    for name in cfg["groups"]:
+        out = subprocess.run([SAMBA_EXEC, "samba-tool", "group", "show", name], capture_output=True, text=True,
+                             timeout=120, stdin=subprocess.DEVNULL)
+        if out.returncode == 0:
+            continue
+        add = subprocess.run([SAMBA_EXEC, "samba-tool", "group", "add", name, f"--description={cfg['description']}"],
+                             capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+        if add.returncode != 0:
+            print(f"FEHLER Gruppe {name}: {(add.stderr or add.stdout).strip()[:300]}", file=sys.stderr)
+            return 1
+        created.append(name)
+    print(f"Gruppen angelegt: {', '.join(created)}" if created else
+          f"Gruppen vorhanden: {', '.join(cfg['groups'])}")
+    return 0
+
+
+def pin(room):
+    room = room.strip().lower()
+    jid = room if "@" in room else f"{room}@muc.meet.jitsi"
+    url = f"{API}/havora-dialin/conference?" + urllib.parse.urlencode({"conference": jid})
+    try:
+        with urllib.request.urlopen(url, timeout=10) as r:
+            data = json.load(r)
+    except OSError as e:
+        print(f"FEHLER meet-api: {e}", file=sys.stderr)
+        return 1
+    print(f"{data['conference']}: PIN {data['id']}#")
+    return 0
+
+
+def main(argv):
+    if len(argv) == 2 and argv[1] == "groups":
+        return groups()
+    if len(argv) == 3 and argv[1] == "pin":
+        return pin(argv[2])
+    print(__doc__.strip(), file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

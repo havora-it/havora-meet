@@ -1,0 +1,501 @@
+#!/usr/bin/python3
+"""meet-api (havora-meet): Anmeldung zum Eröffnen von Konferenzen und
+Konferenz-PINs der Telefoneinwahl. Nur Python-Standardbibliothek; läuft im
+Container havora-meet-api (Image havora-meet/python).
+
+Anmeldung (öffentlich über havora-proxy, Port listen.public):
+  GET /havora-auth/login?state=<JSON von Jitsi Meet>   (config.tokenAuthUrl)
+      → Authelia (OIDC, Authorization Code mit PKCE S256, Client meet)
+  GET /havora-auth/callback?code=…&state=…
+      → Code gegen Tokens tauschen (Client-Secret), userinfo lesen, Gruppen
+        prüfen, JWT (HS256) für Prosody ausstellen, zurück in die Konferenz
+        (https://meet.<domain>/<raum>?jwt=…)
+  Authelia lässt nur Mitglieder von allowed_groups durch (2FA); meet-api
+  prüft die Gruppen aus userinfo zusätzlich.
+
+Telefoneinwahl (Jitsi „conference mapper“):
+  öffentlich  GET /havora-dialin/conference?conference=<raum>@<muc>
+                  → {"id": PIN, "conference": …}; legt die PIN beim ersten
+                    Aufruf an (zufällig, pin_digits Stellen)
+              GET /havora-dialin/numbers → Einwahlnummern
+  intern      GET /room?id=<PIN> (Port listen.internal, nur Asterisk)
+                  → Raum-JID als Text bzw. 404; die Rückrichtung gibt es
+                    nicht öffentlich (sonst ließen sich Räume per PIN
+                    erraten)
+
+Aufruf: meet-api serve <api.json> | meet-api health [<api.json>]
+"""
+import base64
+import hashlib
+import hmac
+import html
+import json
+import re
+import secrets
+import sqlite3
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+COOKIE = "havora_meet_auth"
+COOKIE_LIFETIME = 600
+PIN_LIFETIME = 90 * 86400
+MAX_PINS = 20000
+# Raumnamen wie Jitsi Meet sie in die URL schreibt (ohne / ? & : ' " # und
+# Leerraum), höchstens 128 Zeichen
+ROOM = re.compile(r"^[^/?&:'\"#\s<>\\]{1,128}$")
+# Kleingeschriebener Raum im MUC von Prosody
+ROOM_JID = re.compile(r"^[^@/\s\"'<>&]{1,128}@[a-z0-9.-]{1,253}$")
+TIMEOUT = 15
+LOCK = threading.Lock()
+
+TEXT = {
+    "de": {
+        "denied_title": "Kein Zugang",
+        "denied": "Ihr Konto darf keine Konferenzen eröffnen. Bitte wenden Sie sich an die Verwaltung "
+                  "Ihrer Firma, wenn das nicht stimmt.",
+        "error_title": "Anmeldung gescheitert",
+        "error": "Die Anmeldung hat nicht geklappt. Bitte versuchen Sie es noch einmal.",
+        "expired": "Die Anmeldung hat zu lange gedauert oder wurde in einem anderen Fenster begonnen. "
+                   "Bitte versuchen Sie es noch einmal.",
+        "back": "Zurück zur Konferenz",
+        "start": "Zur Startseite",
+    },
+    "en": {
+        "denied_title": "No access",
+        "denied": "Your account may not start conferences. Please contact your administrator if this is wrong.",
+        "error_title": "Sign-in failed",
+        "error": "Signing in did not work. Please try again.",
+        "expired": "Signing in took too long or was started in another window. Please try again.",
+        "back": "Back to the conference",
+        "start": "Start page",
+    },
+}
+
+
+def log(text):
+    print(text, flush=True)
+
+
+def b64url(data):
+    return base64.urlsafe_b64encode(data).decode().rstrip("=")
+
+
+def b64url_decode(text):
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+
+# --- JWT für Prosody ------------------------------------------------------
+
+def make_jwt(cfg, user, now=None):
+    """JWT (HS256) im Format von Jitsi (token_verification in Prosody)."""
+    now = int(time.time() if now is None else now)
+    j = cfg["jwt"]
+    header = {"alg": "HS256", "typ": "JWT"}
+    payload = {
+        "iss": j["app_id"], "aud": j["app_id"], "sub": j["subject"], "room": "*",
+        "iat": now, "nbf": now - 10, "exp": now + int(j["lifetime"]),
+        "context": {"user": {"id": user["id"], "name": user["name"], "email": user.get("email") or "",
+                             "moderator": True}},
+    }
+    signing = b64url(json.dumps(header, separators=(",", ":")).encode()) + "." + \
+        b64url(json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode())
+    signature = hmac.new(j["secret"].encode(), signing.encode(), hashlib.sha256).digest()
+    return signing + "." + b64url(signature)
+
+
+# --- signiertes Cookie (state, PKCE) ---------------------------------------
+
+def seal(cfg, data, now=None):
+    data = dict(data, t=int(time.time() if now is None else now))
+    body = b64url(json.dumps(data, separators=(",", ":")).encode())
+    mac = b64url(hmac.new(cfg["cookie_secret"].encode(), body.encode(), hashlib.sha256).digest())
+    return body + "." + mac
+
+
+def unseal(cfg, value, now=None):
+    """Inhalt oder None (falsche Signatur, abgelaufen, kaputt)."""
+    try:
+        body, mac = value.split(".", 1)
+        want = b64url(hmac.new(cfg["cookie_secret"].encode(), body.encode(), hashlib.sha256).digest())
+        if not hmac.compare_digest(mac, want):
+            return None
+        data = json.loads(b64url_decode(body))
+    except (ValueError, json.JSONDecodeError):
+        return None
+    now = int(time.time() if now is None else now)
+    if not isinstance(data, dict) or not 0 <= now - int(data.get("t", 0)) <= COOKIE_LIFETIME:
+        return None
+    return data
+
+
+# --- Rückweg in die Konferenz --------------------------------------------
+
+def parse_state(raw):
+    """Raum und erlaubte Einstellungen aus dem state von Jitsi Meet ({state} in tokenAuthUrl)."""
+    try:
+        state = json.loads(raw) if raw else {}
+    except json.JSONDecodeError:
+        return None, {}
+    if not isinstance(state, dict):
+        return None, {}
+    room = state.get("room")
+    if not isinstance(room, str) or not ROOM.match(room):
+        return None, {}
+    # Nur Einstellungen, die Jitsi Meet selbst in den state legt
+    # (_getTokenAuthState): config.*, interfaceConfig.*, iceServers.*
+    hashes = {k: v for k, v in state.items()
+              if isinstance(k, str) and re.match(r"^(config|interfaceConfig|iceServers)\.[A-Za-z0-9_.]{1,80}$", k)
+              and isinstance(v, (bool, int, float, str)) and len(str(v)) <= 200}
+    return room, hashes
+
+
+def conference_url(cfg, room, hashes, token=None):
+    url = cfg["public_url"].rstrip("/") + "/" + urllib.parse.quote(room, safe="")
+    if token:
+        url += "?jwt=" + token
+    if hashes:
+        url += "#" + "&".join(f"{urllib.parse.quote(k)}={urllib.parse.quote(json.dumps(v))}"
+                              for k, v in sorted(hashes.items()))
+    return url
+
+
+# --- OIDC (Authelia) -------------------------------------------------------
+
+class OIDC:
+    def __init__(self, cfg, opener=None):
+        self.cfg = cfg
+        self.opener = opener or urllib.request.urlopen
+        self._meta = None
+        self._meta_time = 0
+
+    def request(self, url, data=None, headers=None):
+        h = {"Accept": "application/json", "User-Agent": "havora-meet-api"}
+        h.update(headers or {})
+        req = urllib.request.Request(url, data=data, headers=h)
+        try:
+            with self.opener(req, timeout=TIMEOUT) as r:
+                return json.loads(r.read() or b"{}")
+        except urllib.error.HTTPError as e:
+            body = e.read()[:300].decode(errors="replace")
+            raise OSError(f"{url.split('?')[0]}: HTTP {e.code} {body}") from e
+
+    def meta(self):
+        if self._meta is None or time.time() - self._meta_time > 3600:
+            issuer = self.cfg["issuer"].rstrip("/")
+            meta = self.request(issuer + "/.well-known/openid-configuration")
+            if meta.get("issuer", "").rstrip("/") != issuer:
+                raise OSError(f"Anbieter nennt issuer {meta.get('issuer')!r}, erwartet {issuer}")
+            self._meta, self._meta_time = meta, time.time()
+        return self._meta
+
+    def authorize_url(self, state, challenge, nonce):
+        q = urllib.parse.urlencode({
+            "client_id": self.cfg["client_id"], "response_type": "code", "redirect_uri": self.redirect_uri(),
+            "scope": "openid profile email groups", "state": state, "nonce": nonce,
+            "code_challenge": challenge, "code_challenge_method": "S256"})
+        return self.meta()["authorization_endpoint"] + "?" + q
+
+    def redirect_uri(self):
+        return self.cfg["public_url"].rstrip("/") + "/havora-auth/callback"
+
+    def exchange(self, code, verifier):
+        basic = base64.b64encode(f"{urllib.parse.quote(self.cfg['client_id'], safe='')}:"
+                                 f"{urllib.parse.quote(self.cfg['client_secret'], safe='')}".encode()).decode()
+        form = urllib.parse.urlencode({"grant_type": "authorization_code", "code": code,
+                                       "redirect_uri": self.redirect_uri(), "code_verifier": verifier}).encode()
+        return self.request(self.meta()["token_endpoint"], form, {
+            "Authorization": "Basic " + basic, "Content-Type": "application/x-www-form-urlencoded"})
+
+    def userinfo(self, access_token):
+        return self.request(self.meta()["userinfo_endpoint"], headers={"Authorization": "Bearer " + access_token})
+
+
+def check_id_token(cfg, id_token, nonce):
+    """Ansprüche des ID-Tokens prüfen. Die Signatur prüft hier niemand: Das
+    Token kommt direkt vom Token-Endpunkt über TLS mit Client-Secret (OpenID
+    Connect Core 3.1.3.7, Punkt 6)."""
+    try:
+        claims = json.loads(b64url_decode(id_token.split(".")[1]))
+    except (IndexError, ValueError, json.JSONDecodeError) as e:
+        raise ValueError("ID-Token unlesbar") from e
+    aud = claims.get("aud")
+    if cfg["client_id"] not in (aud if isinstance(aud, list) else [aud]):
+        raise ValueError(f"ID-Token für {aud!r}")
+    if claims.get("iss", "").rstrip("/") != cfg["issuer"].rstrip("/"):
+        raise ValueError(f"ID-Token von {claims.get('iss')!r}")
+    if not hmac.compare_digest(str(claims.get("nonce", "")), nonce):
+        raise ValueError("ID-Token mit falscher nonce")
+    if int(claims.get("exp", 0)) < time.time() - 60:
+        raise ValueError("ID-Token abgelaufen")
+    return claims
+
+
+def user_from(cfg, info):
+    """Nutzer für das JWT; ValueError, wenn er keiner der erlaubten Gruppen angehört."""
+    groups = info.get("groups") or []
+    if not isinstance(groups, list):
+        groups = []
+    allowed = {g.lower() for g in cfg["allowed_groups"]}
+    if not allowed & {str(g).lower() for g in groups}:
+        raise PermissionError(f"{info.get('preferred_username')}: keine der Gruppen {', '.join(cfg['allowed_groups'])}")
+    name = info.get("preferred_username") or info.get("sub")
+    if not name:
+        raise ValueError("userinfo ohne Nutzernamen")
+    return {"id": str(name), "name": str(info.get("name") or name), "email": str(info.get("email") or "")}
+
+
+# --- Konferenz-PINs --------------------------------------------------------
+
+class Pins:
+    def __init__(self, path, digits=8):
+        self.path = path
+        self.digits = digits
+        with self.db() as db:
+            db.execute("CREATE TABLE IF NOT EXISTS pins (pin TEXT PRIMARY KEY, room TEXT UNIQUE NOT NULL, "
+                       "created INTEGER NOT NULL, used INTEGER NOT NULL)")
+
+    def db(self):
+        db = sqlite3.connect(self.path, timeout=10)
+        return db
+
+    def for_room(self, room, now=None):
+        """PIN des Raums (Raum-JID, klein), beim ersten Mal neu."""
+        now = int(time.time() if now is None else now)
+        with LOCK, self.db() as db:
+            row = db.execute("SELECT pin FROM pins WHERE room = ?", (room,)).fetchone()
+            if row:
+                db.execute("UPDATE pins SET used = ? WHERE pin = ?", (now, row[0]))
+                return row[0]
+            db.execute("DELETE FROM pins WHERE used < ?", (now - PIN_LIFETIME,))
+            count = db.execute("SELECT COUNT(*) FROM pins").fetchone()[0]
+            if count >= MAX_PINS:
+                db.execute("DELETE FROM pins WHERE pin IN (SELECT pin FROM pins ORDER BY used LIMIT ?)",
+                           (count - MAX_PINS + 1,))
+            for _ in range(50):
+                # Erste Stelle nie 0 (Jitsi zeigt die PIN als Zahl)
+                pin = str(secrets.randbelow(9 * 10 ** (self.digits - 1)) + 10 ** (self.digits - 1))
+                try:
+                    db.execute("INSERT INTO pins VALUES (?, ?, ?, ?)", (pin, room, now, now))
+                    return pin
+                except sqlite3.IntegrityError:
+                    continue
+            raise OSError("keine freie PIN gefunden")
+
+    def room(self, pin, now=None):
+        now = int(time.time() if now is None else now)
+        if not re.fullmatch(r"[0-9]{4,12}", pin or ""):
+            return None
+        with LOCK, self.db() as db:
+            row = db.execute("SELECT room FROM pins WHERE pin = ? AND used >= ?",
+                             (pin, now - PIN_LIFETIME)).fetchone()
+            if row:
+                db.execute("UPDATE pins SET used = ? WHERE pin = ?", (now, pin))
+                return row[0]
+        return None
+
+
+def numbers_answer(cfg):
+    numbers = [{"countryCode": n.get("country", "DE").lower(), "tollFree": bool(n.get("toll_free")),
+                "formattedNumber": n["number"]} for n in cfg["dialin"]["numbers"]]
+    return {"message": "Phone numbers available.", "numbers": numbers, "numbersEnabled": bool(numbers)}
+
+
+# --- HTTP ------------------------------------------------------------------
+
+def page(cfg, title, text, link=None, label=None):
+    t = TEXT.get(cfg.get("language"), TEXT["de"])
+    link = link or cfg["public_url"]
+    label = label or t["start"]
+    return (f"<!DOCTYPE html><html lang=\"{html.escape(cfg.get('language', 'de'))}\"><head><meta charset=\"utf-8\">"
+            f"<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{html.escape(title)}</title>"
+            "<style>body{font-family:sans-serif;max-width:36em;margin:4em auto;padding:0 1em;line-height:1.5}"
+            "a{display:inline-block;margin-top:1em}</style></head><body>"
+            f"<h1>{html.escape(title)}</h1><p>{html.escape(text)}</p>"
+            f"<a href=\"{html.escape(link)}\">{html.escape(label)}</a></body></html>").encode()
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "havora-meet-api"
+    sys_version = ""
+    cfg = None
+    oidc = None
+    pins = None
+    internal = False
+
+    def log_message(self, fmt, *args):
+        # Ohne Query (code, state, jwt), Quelle steht bei havora-proxy
+        log(f"{self.command} {self.path.split('?')[0]} {args[1] if len(args) > 1 else ''}")
+
+    def send(self, status, body=b"", ctype="text/plain; charset=utf-8", headers=None):
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def json(self, status, data):
+        self.send(status, json.dumps(data).encode(), "application/json")
+
+    def redirect(self, url, headers=None):
+        h = {"Location": url}
+        h.update(headers or {})
+        self.send(302, b"", headers=h)
+
+    def cookie(self):
+        for part in self.headers.get("Cookie", "").split(";"):
+            k, _, v = part.strip().partition("=")
+            if k == COOKIE:
+                return v
+        return None
+
+    def do_HEAD(self):
+        self.do_GET()
+
+    def do_GET(self):
+        url = urllib.parse.urlsplit(self.path)
+        q = {k: v[0] for k, v in urllib.parse.parse_qs(url.query, keep_blank_values=True).items()}
+        try:
+            if self.internal:
+                return self.internal_get(url.path, q)
+            if url.path == "/havora-auth/login":
+                return self.login(q)
+            if url.path == "/havora-auth/callback":
+                return self.callback(q)
+            if url.path == "/havora-auth/health":
+                return self.send(200, b"OK\n")
+            if url.path == "/havora-dialin/conference":
+                return self.conference(q)
+            if url.path == "/havora-dialin/numbers":
+                return self.numbers()
+            return self.send(404, b"nicht gefunden\n")
+        except Exception as e:  # noqa: BLE001 – Fehler gehen ins Log, nicht an den Browser
+            log(f"FEHLER {url.path}: {type(e).__name__}: {e}")
+            t = TEXT.get(self.cfg.get("language"), TEXT["de"])
+            return self.send(502, page(self.cfg, t["error_title"], t["error"]), "text/html; charset=utf-8")
+
+    # Anmeldung
+    def login(self, q):
+        room, hashes = parse_state(q.get("state")) if "state" in q else parse_state(json.dumps({"room": q.get("room")}))
+        if not room:
+            return self.redirect(self.cfg["public_url"])
+        verifier = secrets.token_urlsafe(48)
+        challenge = b64url(hashlib.sha256(verifier.encode()).digest())
+        oauth_state, nonce = secrets.token_urlsafe(24), secrets.token_urlsafe(24)
+        sealed = seal(self.cfg, {"s": oauth_state, "v": verifier, "n": nonce, "r": room, "h": hashes})
+        cookie = f"{COOKIE}={sealed}; Path=/havora-auth/; Max-Age={COOKIE_LIFETIME}; HttpOnly; Secure; SameSite=Lax"
+        return self.redirect(self.oidc.authorize_url(oauth_state, challenge, nonce), {"Set-Cookie": cookie})
+
+    def callback(self, q):
+        t = TEXT.get(self.cfg.get("language"), TEXT["de"])
+        data = unseal(self.cfg, self.cookie() or "")
+        clear = {"Set-Cookie": f"{COOKIE}=; Path=/havora-auth/; Max-Age=0; HttpOnly; Secure; SameSite=Lax"}
+        if not data or not hmac.compare_digest(q.get("state", ""), data.get("s", "")):
+            return self.send(400, page(self.cfg, t["error_title"], t["expired"]), "text/html; charset=utf-8", clear)
+        back = conference_url(self.cfg, data["r"], data.get("h") or {})
+        if q.get("error"):
+            log(f"Anmeldung abgelehnt: {q.get('error')}")
+            text, title = (t["denied"], t["denied_title"]) if q["error"] == "access_denied" else (t["error"], t["error_title"])
+            return self.send(403, page(self.cfg, title, text, back, t["back"]), "text/html; charset=utf-8", clear)
+        if not q.get("code"):
+            return self.send(400, page(self.cfg, t["error_title"], t["error"], back, t["back"]),
+                             "text/html; charset=utf-8", clear)
+        tokens = self.oidc.exchange(q["code"], data["v"])
+        if "access_token" not in tokens or "id_token" not in tokens:
+            raise OSError(f"Token-Antwort ohne access_token/id_token: {sorted(tokens)}")
+        check_id_token(self.cfg, tokens["id_token"], data["n"])
+        try:
+            user = user_from(self.cfg, self.oidc.userinfo(tokens["access_token"]))
+        except PermissionError as e:
+            log(f"Anmeldung abgelehnt: {e}")
+            return self.send(403, page(self.cfg, t["denied_title"], t["denied"], back, t["back"]),
+                             "text/html; charset=utf-8", clear)
+        log(f"Anmeldung: {user['id']} eröffnet Konferenz {data['r']}")
+        token = make_jwt(self.cfg, user)
+        return self.redirect(conference_url(self.cfg, data["r"], data.get("h") or {}, token), clear)
+
+    # Telefoneinwahl
+    def conference(self, q):
+        if not self.cfg["dialin"]["enabled"]:
+            return self.json(404, {"message": "Telefoneinwahl ist aus"})
+        room = (q.get("conference") or "").strip().lower()
+        if not ROOM_JID.match(room) or not room.endswith("@" + self.cfg["muc_domain"]):
+            return self.json(400, {"message": "conference=<raum>@" + self.cfg["muc_domain"] + " erwartet"})
+        pin = self.pins.for_room(room)
+        return self.json(200, {"message": "Successfully retrieved conference mapping", "id": int(pin),
+                               "conference": room})
+
+    def numbers(self):
+        if not self.cfg["dialin"]["enabled"]:
+            return self.json(200, {"message": "No phone numbers.", "numbers": [], "numbersEnabled": False})
+        return self.json(200, numbers_answer(self.cfg))
+
+    def internal_get(self, path, q):
+        if path == "/health":
+            return self.send(200, b"OK\n")
+        if path == "/room" and self.cfg["dialin"]["enabled"]:
+            room = self.pins.room(q.get("id", ""))
+            if room:
+                log(f"PIN gefunden: {room}")
+                return self.send(200, room.encode())
+            log("PIN unbekannt")
+            return self.send(404, b"")
+        return self.send(404, b"")
+
+
+def load(path):
+    with open(path) as f:
+        cfg = json.load(f)
+    for key in ("public_url", "issuer", "client_id", "client_secret", "allowed_groups", "jwt", "cookie_secret",
+                "listen", "database", "dialin", "muc_domain"):
+        if key not in cfg:
+            raise SystemExit(f"{path}: {key} fehlt")
+    return cfg
+
+
+def serve(path):
+    cfg = load(path)
+    pins = Pins(cfg["database"], cfg["dialin"].get("pin_digits", 8))
+    oidc = OIDC(cfg)
+    servers = []
+    for internal, port in ((False, cfg["listen"]["public"]), (True, cfg["listen"]["internal"])):
+        handler = type("H", (Handler,), {"cfg": cfg, "oidc": oidc, "pins": pins, "internal": internal})
+        server = ThreadingHTTPServer(("0.0.0.0", port), handler)
+        server.daemon_threads = True
+        servers.append(server)
+    log(f"meet-api: Anmeldung über {cfg['issuer']}, Port {cfg['listen']['public']}; "
+        f"Telefoneinwahl {'an' if cfg['dialin']['enabled'] else 'aus'} (intern Port {cfg['listen']['internal']})")
+    threading.Thread(target=servers[1].serve_forever, daemon=True).start()
+    servers[0].serve_forever()
+
+
+def health(path):
+    cfg = load(path)
+    for port, p in ((cfg["listen"]["public"], "/havora-auth/health"), (cfg["listen"]["internal"], "/health")):
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}{p}", timeout=5) as r:
+            if r.status != 200:
+                raise SystemExit(f"Port {port}: HTTP {r.status}")
+
+
+def main(argv):
+    if len(argv) >= 2 and argv[1] == "serve" and len(argv) == 3:
+        serve(argv[2])
+    elif len(argv) >= 2 and argv[1] == "health":
+        health(argv[2] if len(argv) == 3 else "/data/api.json")
+    else:
+        print(__doc__.strip().splitlines()[-1], file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
