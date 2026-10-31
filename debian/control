@@ -1,0 +1,26 @@
+Source: havora-meet
+Section: admin
+Priority: optional
+Maintainer: Thorsten Spille <thorsten.spille@gmail.com>
+Build-Depends: debhelper-compat (= 13)
+Standards-Version: 4.7.2
+Homepage: https://code.bashclub.org/freehold-office/freehold-meet
+Vcs-Git: https://code.bashclub.org/freehold-office/freehold-meet.git
+Vcs-Browser: https://code.bashclub.org/freehold-office/freehold-meet
+Rules-Requires-Root: no
+
+Package: havora-meet
+Architecture: all
+Depends: havora-core (>= 0.13.0), havora-host (>= 0.5.0), havora-proxy (>= 0.6.0), havora-identity (>= 0.9.0), podman, python3, iproute2, ${misc:Depends}
+Recommends: havora-turn
+Description: Havora Workspace – Videokonferenz mit Externen (Jitsi)
+ Jitsi Meet unter meet.<domain>, rootless beim Dienstnutzer hv-meet:
+ Weboberfläche, Prosody, Jicofo und die Videobridge (Edge-Dienst, UDP).
+ Konferenzen eröffnen angemeldete Mitglieder einer AD-Gruppe (SSO über
+ Authelia, eigener Dienst meet-api stellt die JWT aus); Gäste treten ohne
+ Konto mit dem Link bei.
+ .
+ Optional Telefoneinwahl (ADR 0026): eine Nebenstelle der Telefonanlage
+ des Kunden (Asterisk, ausgehend angemeldet) fragt die Konferenz-PIN ab und
+ reicht an Jigasi weiter. Kein öffentlicher SIP-Port. TURN kommt von
+ havora-turn.
