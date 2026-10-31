@@ -39,7 +39,8 @@ AutoUpdate=registry
 ExecStartPre=mkdir -p %h/prosody
 Restart=on-failure
 RestartSec=10s
-TimeoutStartSec=300
+# Erster Start zieht das Image (Jitsi: 0,4–1 GB)
+TimeoutStartSec=900
 MemoryHigh=192M
 MemoryMax=256M
 

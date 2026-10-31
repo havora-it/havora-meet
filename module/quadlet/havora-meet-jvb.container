@@ -37,7 +37,8 @@ AutoUpdate=registry
 [Service]
 Restart=on-failure
 RestartSec=10s
-TimeoutStartSec=300
+# Erster Start zieht das Image (Jitsi: 0,4–1 GB)
+TimeoutStartSec=900
 MemoryHigh=1024M
 MemoryMax=1280M
 

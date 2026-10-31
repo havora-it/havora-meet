@@ -257,9 +257,11 @@ quadlets:
   - file: havora-meet-jvb.container
   - file: havora-meet-web.container
   - file: havora-meet-api.container
-  - file: havora-meet-jigasi.container
-    when: "config.meet.dialin.enabled"
+  # Asterisk vor Jigasi: apply startet der Reihe nach und wartet auf
+  # healthy, Jigasi ist erst gesund, wenn es bei Asterisk angemeldet ist
   - file: havora-meet-sip.container
+    when: "config.meet.dialin.enabled"
+  - file: havora-meet-jigasi.container
     when: "config.meet.dialin.enabled"
 enable:
   # AD-Gruppen: erster Lauf 1 min nach apply (Samba startet dort erst nach

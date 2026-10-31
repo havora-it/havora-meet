@@ -22,7 +22,9 @@ NoNewPrivileges=true
 DropCapability=all
 LogDriver=journald
 LogOpt=tag=jicofo
-HealthCmd=curl -fsS -o /dev/null http://127.0.0.1:8888/about/health
+# /about/health meldet Fehler, solange keine Videobridge da ist (startet
+# nach Jicofo); gesund heißt hier: Jicofo läuft und antwortet
+HealthCmd=curl -fsS -o /dev/null http://127.0.0.1:8888/about/version
 HealthInterval=30s
 HealthTimeout=10s
 HealthStartPeriod=90s
@@ -34,7 +36,8 @@ AutoUpdate=registry
 [Service]
 Restart=on-failure
 RestartSec=10s
-TimeoutStartSec=300
+# Erster Start zieht das Image (Jitsi: 0,4–1 GB)
+TimeoutStartSec=900
 MemoryHigh=512M
 MemoryMax=640M
 
