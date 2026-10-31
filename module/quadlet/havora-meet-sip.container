@@ -6,7 +6,7 @@
 # Sprache über UDP {{ d.rtp_ports.min }}–{{ d.rtp_ports.max }} (50-meet.nft).
 [Unit]
 Description=Havora: Telefoneinwahl, Nebenstelle mit PIN-Abfrage (Asterisk)
-After=network-online.target havora-meet-api.service
+After=network-online.target
 
 [Container]
 Image=registry.havora-it.de/havora-meet/asterisk:22

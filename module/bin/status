@@ -2,7 +2,7 @@
 """Dienste der Videokonferenz für havora status (module.yaml: status_checks).
 
 Videokonferenz: Weboberfläche (127.0.0.1:8095) und über havora-proxy
-  (https://meet.<domain>/ mit Zertifikatsprüfung), Prosody (/health),
+  (https://meet.<domain>/ mit Zertifikatsprüfung), Prosody (BOSH),
   meet-api (Anmeldung).
 Videobridge: Gesundheit (127.0.0.1:8097) und UDP-Port offen.
 Telefoneinwahl (nur mit meet.dialin): Nebenstelle bei der Telefonanlage
@@ -70,7 +70,9 @@ def conference():
     host = s["MEET_HOST"]
     failed, ok = [], []
     for name, url in (("Web", f"http://127.0.0.1:{PORTS['web']}/config.js"),
-                      ("Prosody", f"http://127.0.0.1:{PORTS['prosody']}/health"),
+                      # /health lässt Prosody nur aus dem Container zu; BOSH antwortet
+                      # auf GET mit einer Hinweisseite
+                      ("Prosody", f"http://127.0.0.1:{PORTS['prosody']}/http-bind"),
                       ("Anmeldung", f"http://127.0.0.1:{PORTS['api']}/havora-auth/health")):
         try:
             get(url)

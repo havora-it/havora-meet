@@ -4,8 +4,9 @@
 # Sprache UDP 22100–22199 sind nicht öffentlich (Firewall).
 [Unit]
 Description=Havora: Telefoneinwahl in Konferenzen (Jigasi)
-After=network-online.target havora-meet-prosody.service havora-meet-sip.service
-Wants=havora-meet-prosody.service
+# Keine harte Abhängigkeit von Prosody bzw. Asterisk: Jigasi verbindet sich
+# selbst neu; ein hängender Start von Prosody hält es so nicht auf
+After=network-online.target
 
 [Container]
 Image=registry.havora-it.de/havora-meet/jigasi:11248

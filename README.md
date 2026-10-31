@@ -69,7 +69,7 @@ Im Hub gibt es nichts für Jitsi (Prosody, Jicofo, Videobridge; Stand 2026-10-31
 ## Status
 
 `havora status` (bzw. Checkmk):
-- **Videokonferenz:** Weboberfläche, Prosody (`/health`), meet-api und `https://meet.<domain>/config.js` über havora-proxy mit Zertifikatsprüfung.
+- **Videokonferenz:** Weboberfläche, Prosody (BOSH `/http-bind`), meet-api und `https://meet.<domain>/config.js` über havora-proxy mit Zertifikatsprüfung.
 - **Videobridge:** Gesundheit (`127.0.0.1:8097/about/health`) und UDP-Port offen.
 - **Telefoneinwahl** (nur mit `dialin`): Nebenstelle bei der Telefonanlage angemeldet (CRIT sonst), Jigasi bei Asterisk angemeldet und erreichbar.
 
