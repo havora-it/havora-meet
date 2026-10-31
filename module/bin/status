@@ -105,8 +105,9 @@ def asterisk(command):
     if ASTERISK:
         args = [ASTERISK, command]
     else:
-        uid = pwd.getpwnam(USER).pw_uid
-        args = ["runuser", "-u", USER, "--", "env", f"XDG_RUNTIME_DIR=/run/user/{uid}",
+        # Im Dienste-Manager von hv-meet (runuser hätte keine cgroup für exec)
+        pwd.getpwnam(USER)
+        args = ["systemd-run", "--quiet", f"--machine={USER}@", "--user", "--pipe", "--wait",
                 "podman", "exec", "havora-meet-sip", "asterisk", "-rx", command]
     out = subprocess.run(args, capture_output=True, text=True, timeout=20, cwd="/")
     if out.returncode != 0:

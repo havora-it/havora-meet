@@ -24,7 +24,7 @@ Volume=/etc/ssl/certs:/etc/ssl/certs:ro
 # Anmeldung nicht erreichbar
 Volume=%h/asterisk-db:/var/spool/asterisk
 Tmpfs=/var/log/asterisk:rw,mode=1777
-Tmpfs=/var/run/asterisk:rw,mode=1777
+Tmpfs=/run/asterisk:rw,mode=1777
 Environment=TZ={{ config.customer.timezone }}
 Exec=asterisk -f -n -q
 ReadOnly=true
@@ -32,7 +32,8 @@ NoNewPrivileges=true
 DropCapability=all
 LogDriver=journald
 LogOpt=tag=asterisk
-HealthCmd=asterisk -rx "core show uptime"
+# Exec-Form (in der Shell-Form verliert Quadlet die Anführungszeichen)
+HealthCmd=["asterisk", "-rx", "core show uptime"]
 HealthInterval=30s
 HealthTimeout=10s
 HealthStartPeriod=30s

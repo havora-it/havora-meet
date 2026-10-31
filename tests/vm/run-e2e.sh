@@ -59,7 +59,7 @@ id_e2e() { sut "python3 /root/identity-e2e.py $*"; }
 ext() { sut "ip netns exec extern env MEET_ADDR=192.0.2.1 E2E_DOMAIN=$domain python3 /root/meet-e2e.py $*"; }
 loc() { sut "env MEET_ADDR=127.0.0.1 E2E_DOMAIN=$domain python3 /root/meet-e2e.py $*"; }
 as_meet="runuser -u hv-meet -- env XDG_RUNTIME_DIR=/run/user/\$(id -u hv-meet)"
-ast() { sut "$as_meet podman exec havora-meet-sip asterisk -rx '$*'"; }
+ast() { sut "systemd-run --quiet --machine=hv-meet@ --user --pipe --wait podman exec havora-meet-sip asterisk -rx '$*'"; }
 registered() {
 	for _ in $(seq 36); do
 		ast "pjsip show registrations" | grep -q Registered && ast "pjsip show contacts" | grep 'jigasi/' | grep -q Avail && break
