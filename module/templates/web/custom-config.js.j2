@@ -1,0 +1,18 @@
+// Von havora verwaltet (Modul meet) – nicht von Hand ändern.
+// Ergänzung zu config.js des Images (havora-meet-web)
+config.disableThirdPartyRequests = true;
+config.analytics = { disabled: true };
+config.gravatar = { disabled: true };
+config.giphy = { enabled: false };
+config.whiteboard = { enabled: false };
+config.transcription = { enabled: false };
+config.recordingService = { enabled: false };
+config.localRecording = { disable: false };
+config.disableInviteFunctions = false;
+config.doNotStoreRoom = true;
+// Kein „Einladen per Telefon“ nach außen (Wahl aus der Konferenz heraus)
+config.dialOutAuthUrl = undefined;
+config.dialOutCodesUrl = undefined;
+{%- if config.turn is not defined %}
+config.p2p.stunServers = [];
+{%- endif %}

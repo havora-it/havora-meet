@@ -1,0 +1,6 @@
+# Hub-Einträge des Moduls (havora-crowdsec sync installiert fehlende):
+# <typ> <name>, typ: collections | parsers | scenarios | postoverflows | contexts
+# Asterisk (Telefoneinwahl): Parser crowdsecurity/asterisk-logs, Szenarien
+# crowdsecurity/asterisk_bf und crowdsecurity/asterisk_user_enum. Für Jitsi
+# (Prosody, Jicofo, Videobridge) gibt es im Hub nichts (Stand 2026-10-31).
+collections crowdsecurity/asterisk

@@ -1,0 +1,21 @@
+# Von havora verwaltet (Modul meet) – nicht von Hand ändern.
+
+# Videokonferenz (Jitsi Meet). Signalisierung (BOSH, XMPP über WebSocket)
+# direkt an Prosody, Anmeldung und PINs an meet-api, alles andere an die
+# Weboberfläche. Medien gehen über UDP an die Videobridge bzw. über TURN.
+{{ hostname('meet') }} {
+	import havora-public
+	@meet_xmpp path /http-bind /http-bind/* /xmpp-websocket /xmpp-websocket/*
+	handle @meet_xmpp {
+		reverse_proxy 127.0.0.1:5280
+	}
+	# Anmeldung (OIDC über Authelia) und Nummern/PIN der Telefoneinwahl;
+	# die Zuordnung PIN → Raum gibt es nur intern (127.0.0.1:8099)
+	@meet_api path /havora-auth/* /havora-dialin/conference /havora-dialin/numbers
+	handle @meet_api {
+		reverse_proxy 127.0.0.1:8096
+	}
+	handle {
+		reverse_proxy 127.0.0.1:8095
+	}
+}

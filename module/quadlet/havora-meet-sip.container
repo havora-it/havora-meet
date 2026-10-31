@@ -1,0 +1,53 @@
+{%- set d = config.meet.dialin -%}
+# Asterisk (Telefoneinwahl, Edge-Dienst): Network=host, damit die Kette
+# input der Host-Firewall gilt. Meldet sich als Nebenstelle
+# {{ d.sip.username }} ausgehend bei {{ d.sip.registrar }} an ({{ d.sip.transport }}), fragt die
+# Konferenz-PIN ab und reicht an Jigasi weiter. Kein offener SIP-Port;
+# Sprache über UDP {{ d.rtp_ports.min }}–{{ d.rtp_ports.max }} (50-meet.nft).
+[Unit]
+Description=Havora: Telefoneinwahl, Nebenstelle mit PIN-Abfrage (Asterisk)
+After=network-online.target havora-meet-api.service
+
+[Container]
+Image=registry.havora-it.de/havora-meet/asterisk:22
+ContainerName=havora-meet-sip
+Network=host
+# Asterisk läuft im Image als asterisk (UID 100); so gehören ihm die
+# Dateien von hv-meet (pjsip.conf mit dem Passwort)
+UserNS=keep-id:uid=100,gid=101
+Volume=%h/asterisk:/etc/asterisk:ro
+# Zertifikate des Hosts (TLS zur Telefonanlage); das Verzeichnis, damit
+# ein neues Bündel ohne Neustart gilt
+Volume=/etc/ssl/certs:/etc/ssl/certs:ro
+# Datenbank von Asterisk (u. a. die Anmeldung von Jigasi): bleibt über
+# einen Neustart von Asterisk erhalten, sonst wäre Jigasi bis zur nächsten
+# Anmeldung nicht erreichbar
+Volume=%h/asterisk-db:/var/spool/asterisk
+Tmpfs=/var/log/asterisk:rw,mode=1777
+Tmpfs=/var/run/asterisk:rw,mode=1777
+Environment=TZ={{ config.customer.timezone }}
+Exec=asterisk -f -n -q
+ReadOnly=true
+NoNewPrivileges=true
+DropCapability=all
+LogDriver=journald
+LogOpt=tag=asterisk
+HealthCmd=asterisk -rx "core show uptime"
+HealthInterval=30s
+HealthTimeout=10s
+HealthStartPeriod=30s
+HealthRetries=3
+Notify=healthy
+HealthOnFailure=kill
+AutoUpdate=registry
+
+[Service]
+ExecStartPre=mkdir -p %h/asterisk %h/asterisk-db
+Restart=on-failure
+RestartSec=10s
+TimeoutStartSec=300
+MemoryHigh=96M
+MemoryMax=128M
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,23 @@
+{#- meet-api (havora-meet-api): Anmeldung über Authelia (OIDC, Client
+    meet) und Ausgabe der JWT für Prosody; PINs der Telefoneinwahl.
+    Enthält Secrets (0600 hv-meet). -#}
+{%- set d = config.meet.dialin -%}
+{{ {
+  "comment": "Von havora verwaltet (Modul meet) - nicht von Hand ändern.",
+  "public_url": "https://" ~ hostname('meet'),
+  "issuer": "https://" ~ hostname('sso'),
+  "client_id": "meet",
+  "client_secret": secret('oidc_meet'),
+  "allowed_groups": config.meet.access.user_groups,
+  "jwt": {"app_id": "havora", "secret": secret('meet_jwt'), "subject": "meet.jitsi", "lifetime": 3600},
+  "cookie_secret": secret('meet_cookie'),
+  "muc_domain": "muc.meet.jitsi",
+  "language": config.meet.language,
+  "listen": {"public": 8096, "internal": 8099},
+  "database": "/data/dialin.sqlite",
+  "dialin": {
+    "enabled": d.enabled,
+    "pin_digits": 8,
+    "numbers": d.numbers if d.enabled else []
+  }
+} | tojson(indent=2) }}

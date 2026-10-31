@@ -1,0 +1,41 @@
+# Jitsi Meet im Browser: nginx mit den statischen Dateien und config.js,
+# nur auf 127.0.0.1:8095 für havora-proxy (meet.<domain>).
+[Unit]
+Description=Havora: Videokonferenz im Browser (Jitsi Meet)
+After=network-online.target
+
+[Container]
+Image=registry.havora-it.de/havora-meet/web:11248
+ContainerName=havora-meet-web
+PublishPort=127.0.0.1:8095:8000/tcp
+UserNS=keep-id:uid=1000,gid=1000
+EnvironmentFile=%h/web.env
+Environment=S6_READ_ONLY_ROOT=1
+# s6-overlay (Nutzer s6) braucht ein beschreibbares, ausführbares /run
+Tmpfs=/run:rw,exec,mode=1777
+# custom-config.js und custom-interface_config.js ergänzen die Vorgaben
+Volume=%h/web:/config:ro
+Tmpfs=/usr/share/jitsi-meet/transcripts
+ReadOnly=true
+NoNewPrivileges=true
+DropCapability=all
+LogDriver=journald
+LogOpt=tag=jitsi-web
+HealthCmd=curl -fsS -o /dev/null http://127.0.0.1:8000/config.js
+HealthInterval=30s
+HealthTimeout=10s
+HealthStartPeriod=30s
+HealthRetries=3
+Notify=healthy
+HealthOnFailure=kill
+AutoUpdate=registry
+
+[Service]
+Restart=on-failure
+RestartSec=10s
+TimeoutStartSec=300
+MemoryHigh=96M
+MemoryMax=128M
+
+[Install]
+WantedBy=default.target

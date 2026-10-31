@@ -1,0 +1,44 @@
+# Jigasi (Telefoneinwahl, Edge-Dienst): Network=host, weil die Sprache
+# zwischen Asterisk, Jigasi und Videobridge über 127.0.0.1 läuft. Meldet
+# sich lokal bei Asterisk an (127.0.0.1:5065), SIP-Port 5070 und
+# Sprache UDP 22100–22199 sind nicht öffentlich (Firewall).
+[Unit]
+Description=Havora: Telefoneinwahl in Konferenzen (Jigasi)
+After=network-online.target havora-meet-prosody.service havora-meet-sip.service
+Wants=havora-meet-prosody.service
+
+[Container]
+Image=registry.havora-it.de/havora-meet/jigasi:11248
+ContainerName=havora-meet-jigasi
+Network=host
+UserNS=keep-id:uid=1000,gid=1000
+EnvironmentFile=%h/jigasi.env
+Environment=S6_READ_ONLY_ROOT=1
+# s6-overlay (Nutzer s6) braucht ein beschreibbares, ausführbares /run
+Tmpfs=/run:rw,exec,mode=1777
+Environment=JIGASI_MAX_MEMORY=384m
+Tmpfs=/config
+ReadOnly=true
+NoNewPrivileges=true
+DropCapability=all
+LogDriver=journald
+LogOpt=tag=jigasi
+# Gesund nur, wenn das SIP-Konto bei Asterisk angemeldet ist
+HealthCmd=curl -fsS -o /dev/null http://127.0.0.1:8788/about/health
+HealthInterval=30s
+HealthTimeout=10s
+HealthStartPeriod=120s
+HealthRetries=3
+Notify=healthy
+HealthOnFailure=kill
+AutoUpdate=registry
+
+[Service]
+Restart=on-failure
+RestartSec=10s
+TimeoutStartSec=300
+MemoryHigh=512M
+MemoryMax=640M
+
+[Install]
+WantedBy=default.target

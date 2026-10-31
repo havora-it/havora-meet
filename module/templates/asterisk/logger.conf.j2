@@ -1,0 +1,8 @@
+; Von havora verwaltet (Modul meet) – nicht von Hand ändern.
+; Ausgabe auf stdout → Journal (LogDriver=journald, Tag asterisk); Zeilen
+; wie im Log von Asterisk für die Collection crowdsecurity/asterisk
+[general]
+dateformat = %F %T
+
+[logfiles]
+console => notice,warning,error,verbose(3)

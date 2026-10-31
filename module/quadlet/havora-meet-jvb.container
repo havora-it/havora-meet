@@ -1,0 +1,45 @@
+{%- set port = config.meet.jvb.udp_port -%}
+# Jitsi Videobridge (Edge-Dienst): Network=host, damit die Kette input der
+# Host-Firewall gilt und die Videobridge die echten Adressen der Teilnehmer
+# sieht. Medien über UDP {{ port }} (50-meet.nft); Prosody auf 127.0.0.1:5222,
+# Gesundheit auf 127.0.0.1:8097 (custom-jvb.conf).
+[Unit]
+Description=Havora: Videobridge (Jitsi)
+After=network-online.target havora-meet-prosody.service
+Wants=havora-meet-prosody.service
+
+[Container]
+Image=registry.havora-it.de/havora-meet/jvb:11248
+ContainerName=havora-meet-jvb
+Network=host
+UserNS=keep-id:uid=1000,gid=1000
+EnvironmentFile=%h/jvb.env
+Environment=S6_READ_ONLY_ROOT=1
+# s6-overlay (Nutzer s6) braucht ein beschreibbares, ausführbares /run
+Tmpfs=/run:rw,exec,mode=1777
+Environment=VIDEOBRIDGE_MAX_MEMORY=768m
+# custom-jvb.conf ergänzt jvb.conf (Gesundheit nur auf 127.0.0.1)
+Volume=%h/jvb:/config:ro
+ReadOnly=true
+NoNewPrivileges=true
+DropCapability=all
+LogDriver=journald
+LogOpt=tag=jvb
+HealthCmd=curl -fsS -o /dev/null http://127.0.0.1:8097/about/health
+HealthInterval=30s
+HealthTimeout=10s
+HealthStartPeriod=90s
+HealthRetries=3
+Notify=healthy
+HealthOnFailure=kill
+AutoUpdate=registry
+
+[Service]
+Restart=on-failure
+RestartSec=10s
+TimeoutStartSec=300
+MemoryHigh=1024M
+MemoryMax=1280M
+
+[Install]
+WantedBy=default.target
