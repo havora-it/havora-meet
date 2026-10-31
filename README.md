@@ -1,3 +1,107 @@
-# freehold-meet
+# havora-meet
 
-havora-meet: Videokonferenz mit Jitsi und Telefoneinwahl (optional) – Havora Workspace
+Videokonferenz von Havora Workspace, **optionales Modul** `meet` für `havora` (`havora module enable meet`): Konferenzen mit Externen und Telefoneinwahl (CLAUDE.md, ADR 0026). Grundlage ist Jitsi Meet (Apache-2.0, Prosody MIT) aus den Upstream-Images von docker-jitsi-meet, gespiegelt von `freehold-images` (`havora-meet/{web,prosody,jicofo,jvb,jigasi}`, Build `stable-11248`). Interne Anrufe im Chat bleiben bei Element Call (Ende-zu-Ende-verschlüsselt, havora-chat).
+
+## Aufbau
+
+Alles rootless beim Dienstnutzer `hv-meet`, Adresse `meet.<domain>` (übersteuerbar mit `domain.hostnames.meet`).
+
+| Container | Image | Netz | Aufgabe |
+|---|---|---|---|
+| `havora-meet-web` | `havora-meet/web` | pasta, `127.0.0.1:8095` | Jitsi Meet im Browser (nginx, `config.js`) |
+| `havora-meet-prosody` | `havora-meet/prosody` | pasta, `127.0.0.1:5222`, `127.0.0.1:5280` | XMPP-Signalisierung, JWT-Anmeldung (`token`), Gast-Domain, TURN-Zugänge (XEP-0215) |
+| `havora-meet-jicofo` | `havora-meet/jicofo` | pasta → Host über `169.254.1.3` | legt Konferenzen an (nur mit JWT), verteilt auf die Videobridge |
+| `havora-meet-jvb` | `havora-meet/jvb` | **host** (Edge-Dienst) | Videobridge: Medien aller Teilnehmer über **UDP 10000** (`meet.jvb.udp_port`), Gesundheit auf `127.0.0.1:8097` |
+| `havora-meet-api` | `havora-meet/python` | pasta, `127.0.0.1:8096`, `127.0.0.1:8099` | **meet-api** (eigener Dienst, `module/bin/meet-api`, nur Standardbibliothek): Anmeldung per OIDC → JWT; Konferenz-PINs |
+| `havora-meet-sip` | `havora-meet/asterisk` | **host** | nur mit `meet.dialin`: Nebenstelle an der Telefonanlage, PIN-Abfrage |
+| `havora-meet-jigasi` | `havora-meet/jigasi` | **host** | nur mit `meet.dialin`: SIP ↔ Konferenz |
+
+havora-proxy leitet `meet.<domain>` weiter: `/http-bind` und `/xmpp-websocket` direkt an Prosody, `/havora-auth/*`, `/havora-dialin/conference` und `/havora-dialin/numbers` an meet-api, alles andere an die Weboberfläche. Die Jitsi-Images laufen als Nutzer `s6` (UID 1000, `UserNS=keep-id`) read-only mit `S6_READ_ONLY_ROOT=1`; s6-overlay braucht ein beschreibbares, ausführbares `/run` (`Tmpfs=/run:rw,exec,mode=1777`). Interne XMPP-Domains bleiben bei den Vorgaben der Images (`meet.jitsi`, `auth.meet.jitsi`, `guest.meet.jitsi`, `muc.meet.jitsi`). Keine Anfragen an Dritte: kein STUN von Jitsi (`JVB_DISABLE_STUN`), kein Gravatar, keine Statistik; STUN für P2P über coturn.
+
+| Was | Wo |
+|---|---|
+| Home von `hv-meet`: Einstellungen, Prosody-Daten, PINs, Podman-Speicher | `<pool>/hv/meet` → `/srv/hv/meet` |
+| Umgebung der Container (Passwörter 0600) | `/srv/hv/meet/{web,prosody,jicofo,jvb,jigasi}.env` |
+| meet-api (Secrets 0600), PINs | `/srv/hv/meet/api/api.json`, `/srv/hv/meet/api/dialin.sqlite` |
+| Asterisk (pjsip.conf 0600), Datenbank | `/srv/hv/meet/asterisk/`, `/srv/hv/meet/asterisk-db/` |
+| Route, Firewall | `/etc/havora/proxy.d/meet.caddy`, `/etc/havora/firewall.d/50-meet.nft` |
+| AD-Gruppen | `/etc/havora/meet-groups.json`, `havora-meet-groups.service` |
+
+## Anmeldung: wer eröffnet, wer ist Gast
+
+- **Konferenz eröffnen** nur nach Anmeldung per SSO: Mitglieder der AD-Gruppen in `meet.access.user_groups` (Standard `havora-meet-users`, auch verschachtelt; fehlende Gruppen legt `havora-meet-groups.service` leer an). Jitsi Meet schickt beim Klick auf „Ich bin der Gastgeber“ an `config.tokenAuthUrl` = `https://meet.<domain>/havora-auth/login?state={state}`. meet-api leitet zu Authelia (OIDC-Client `meet`, Code-Flow mit PKCE S256, `allowed_groups` wie bei havora-chat, 2FA Pflicht), tauscht den Code mit dem Client-Secret gegen Tokens, liest Name, Mail und Gruppen aus `userinfo`, prüft die Gruppen noch einmal und stellt ein **JWT** (HS256, Secret `meet_jwt`, `room: *`, 1 Stunde für den Beitritt) aus. Zurück geht es in den Raum (`/<raum>?jwt=…`, Einstellungen aus dem state im Fragment). state, PKCE-Verifier und nonce liegen in einem signierten Cookie (10 Minuten, `HttpOnly`, `Secure`, Pfad `/havora-auth/`).
+- **Gäste** (`meet.guests.enabled`, Standard an) treten ohne Konto über die Gast-Domain bei. Solange niemand mit JWT da ist, legt Jicofo die Konferenz nicht an (Jitsi zeigt „Warten auf den Gastgeber“). Die Moderation kann zusätzlich den Warteraum (Lobby) einschalten. Wer mit JWT kommt, wird Moderator.
+- **Warum dieser Weg (schlankster wartbarer):** Prosody prüft JWT von Haus aus (`token_verification`), Jitsi Meet kennt `tokenAuthUrl` mit `{state}`. Fehlt nur der Schritt OIDC → JWT. meet-api ist ein kleines Python-Programm ohne Abhängigkeiten außer der Standardbibliothek (wie die übrigen Havora-Werkzeuge), läuft im offiziellen Python-Image und nutzt den Mechanismus `oidc_clients`/`allowed_groups` von havora-core, ohne Änderung an havora-identity. Verworfen: Forward-Auth über Authelia (bräuchte Regeln je Gruppe in havora-identity, und Jitsi braucht trotzdem ein JWT), fertige Adapter (jitsi-openid, jitsi-keycloak-adapter: weitere Laufzeiten bzw. Keycloak-spezifisch), ein Prosody-Modul in Lua (schwer zu testen, an die Prosody-Version gebunden), LDAP in Prosody (Passwort im Browser statt SSO mit 2FA).
+
+## Telefoneinwahl (`meet.dialin`, ADR 0026)
+
+```
+Anrufer ──► Telefonanlage des Kunden ──(SIP, Nebenstelle 4977)──► Asterisk (havora-meet-sip)
+                                                                   │ „Bitte PIN eingeben“, Read(PIN)
+                                                                   │ meet-api 127.0.0.1:8099/room?id=PIN
+                                                                   ▼
+                              Konferenz ◄── Jigasi (X-Room-Name) ◄──┘ 127.0.0.1:5065
+```
+
+- **Asterisk meldet sich als Nebenstelle** ausgehend an der Telefonanlage an (`meet.dialin.sip`: Registrar, Benutzer, Anmeldename, Passwort als `secret:…`, SIP-Domain, ausgehender Proxy, Transport `tls` (Standard) / `tcp` / `udp`, optional SDES-SRTP). Eingehende Anrufe kommen über dieselbe Verbindung bzw. denselben UDP-Weg zurück (Firewall: `ct state established`); OPTIONS alle 25 s halten den Weg offen. **Kein öffentlicher SIP-Port.**
+- **Warum Asterisk vor Jigasi:** Jigasi selbst fragt keine PIN ab, es nimmt den Raum nur aus einer SIP-Kopfzeile (`X-Room-Name`) oder einem festen Standardraum (geprüft im Quelltext, `SipGatewaySession.WaitForJvbRoomNameThread`). Die Telefonanlagen der Kunden (peoplefone, pascom) setzen solche Kopfzeilen nicht. Asterisk übernimmt deshalb Anmeldung, Ansage, PIN und Weiterreichen; Jigasi meldet sich nur lokal bei Asterisk an (`127.0.0.1:5065`). Abweichung von ADR 0026 („Jigasi meldet sich als Nebenstelle an“), siehe offene Punkte.
+- **PINs** (Jitsi „conference mapper“): meet-api vergibt beim ersten Abruf einer Konferenz eine zufällige 8-stellige PIN (`/havora-dialin/conference?conference=<raum>@muc.meet.jitsi`), Jitsi Meet zeigt sie mit den Nummern aus `meet.dialin.numbers` (`/havora-dialin/numbers`) im Einladungsdialog. Die Rückrichtung PIN → Raum gibt es nur intern auf `127.0.0.1:8099` für Asterisk, sonst ließen sich Räume per PIN erraten. Drei Versuche je Anruf; eine PIN verfällt nach 90 Tagen ohne Nutzung. Auf dem Server: `havora-meet pin <raum>`.
+- **Sprache:** RTP von der Telefonanlage an Asterisk über **UDP 22000–22099** (`meet.dialin.rtp_ports`, öffentlich), zwischen Asterisk und Jigasi lokal (Jigasi UDP 22100–22199, nicht öffentlich). Keine Überschneidung mit TURN (20000–21999), LiveKit (7881/7882), coturn (3478/5349) und der Videobridge (10000).
+- **Ansagen** de/en, mit espeak-ng im Image erzeugt (`freehold-images/asterisk/prompts.txt`).
+- **Keine Wahl nach außen:** Jigasi kann aus der Konferenz heraus nicht telefonieren (Kontext `from-jigasi` legt auf, kein `dialOutAuthUrl`) – keine Gebührenfallen über die Telefonanlage.
+- **E2EE:** Jitsi verschlüsselt Konferenzen nur Ende-zu-Ende, wenn alle Teilnehmer es können. Jigasi kann es nicht: Sobald jemand per Telefon teilnimmt, ist die Konferenz **nicht** Ende-zu-Ende-verschlüsselt (Transport bleibt verschlüsselt: DTLS-SRTP zur Videobridge, zur Telefonanlage nur mit `srtp`). `havora validate` weist darauf hin. Für reine Telefonkonferenzen ist der Konferenzraum der Telefonanlage einfacher (ADR 0026).
+- An der Telefonanlage: Nebenstelle (SIP-Konto für ein Fremdgerät) anlegen, Durchwahl bzw. Rufgruppe auf sie legen, Registrar und Zugangsdaten aus der Verwaltung der Anlage in die Antwortdatei bzw. `secrets.yaml`. *Anleitungen für peoplefone und pascom fehlen noch; geprüft ist nur gegen eine Asterisk-Testanlage (E2E).*
+
+## TURN
+
+Mit havora-turn gibt Prosody über XEP-0215 (`mod_external_services`) zeitlich begrenzte Zugangsdaten aus dem gemeinsamen Secret `turn_secret` aus (wie Synapse und LiveKit): `turn:turn.<domain>:3478` über UDP und TCP, `turns:turn.<domain>:443` (bzw. 5349 ohne `turn.tls_443`), Laufzeit `turn.credential_lifetime`. Ohne havora-turn ein Hinweis in `havora validate`. Die Videobridge braucht selbst kein TURN; ein TURN-Relay zur Videobridge auf demselben Server geht durch, weil UDP 10000 öffentlich ist (Regel von havora-turn für Relays über `lo`).
+
+## Sicherheit
+
+- Öffentlich nur UDP 10000 (Videobridge) und mit Telefoneinwahl UDP 22000–22099; alles andere über havora-proxy (443) bzw. nur `127.0.0.1`. Die Edge-Dienste (Videobridge, Asterisk, Jigasi) laufen mit `Network=host`, damit die Kette `input` gilt; ihre übrigen Ports (Asterisk 5062/5063, Jigasi 5070/8788, Videobridge 8097) sind von außen gesperrt bzw. nur an `127.0.0.1` gebunden.
+- Alle Container read-only, `NoNewPrivileges`, keine Capabilities, Healthcheck mit `Notify=healthy`, `HealthOnFailure=kill`, Speichergrenzen (Java-Heap fest unter `MemoryMax`).
+- Konferenzen nur mit JWT; Anmeldung an der Hauptdomain ohne bzw. mit falsch signiertem JWT abgewiesen (E2E). Jigasi meldet sich mit eigenem Passwort lokal an, Asterisk lässt es nur von `127.0.0.1` zu.
+
+## CrowdSec
+
+Im Hub gibt es nichts für Jitsi (Prosody, Jicofo, Videobridge; Stand 2026-10-31). Die Webzugriffe auf `meet.<domain>` erfasst havora-proxy (Caddy, HTTP-Szenarien). Mit Telefoneinwahl: Collection **`crowdsecurity/asterisk`** (`module/crowdsec/hub.txt`, Parser `asterisk-logs`, Szenarien `asterisk_bf`, `asterisk_user_enum`), Erfassung aus dem Journal (`CONTAINER_NAME=havora-meet-sip`, `acquis.d/havora-meet.yaml`). Da Asterisk keinen offenen Port hat, greift sie nur bei Angriffen über die Telefonanlage.
+
+## Status
+
+`havora status` (bzw. Checkmk):
+- **Videokonferenz:** Weboberfläche, Prosody (`/health`), meet-api und `https://meet.<domain>/config.js` über havora-proxy mit Zertifikatsprüfung.
+- **Videobridge:** Gesundheit (`127.0.0.1:8097/about/health`) und UDP-Port offen.
+- **Telefoneinwahl** (nur mit `dialin`): Nebenstelle bei der Telefonanlage angemeldet (CRIT sonst), Jigasi bei Asterisk angemeldet und erreichbar.
+
+## Antwortdatei
+
+```yaml
+modules: {optional: [meet]}
+meet:
+  access:
+    user_groups: [havora-meet-users]   # dürfen Konferenzen eröffnen
+  guests: {enabled: true}              # Gäste ohne Konto mit dem Link
+  jvb:
+    udp_port: 10000
+    advertise_ips: []                  # hinter NAT: öffentliche Adresse(n)
+  brand: Videokonferenz
+  language: de
+  dialin:
+    enabled: true
+    numbers:
+      - {number: "+49 30 1234567-77", country: DE}
+    language: de                       # Ansagen
+    sip:
+      registrar: sip.example.net       # Host[:Port]
+      username: "4977"
+      password: secret:sip_password    # in secrets.yaml
+      transport: tls                   # tls | tcp | udp
+      srtp: false
+    rtp_ports: {min: 22000, max: 22099}
+```
+
+## Tests
+
+- **`tests/ci.sh`** (auch in der Forgejo-CI): Lint, pytest (Vertrag, Schema, alle Templates und Quadlets mit und ohne Telefoneinwahl/TURN/Gäste, Quadlet-Regeln, Ports, pjsip-Varianten, Wählplan; meet-api mit nachgebautem OIDC-Anbieter: PKCE, Basic-Auth, state, Cookie, Gruppen, abgelehnte Anmeldung, PINs, interne Rückrichtung; Status), Paketbau, lintian, Installationstest. Quadlet-Lint aus freehold-ci.
+- **`tests/render.py`**: rendert gegen das echte havora-core (lokal).
+- **E2E** (`tests/vm/run-e2e.sh`, Eingabe aus `tests/vm/eingabe.sh`) auf dem Proxmox der Sandbox, siehe dort.
