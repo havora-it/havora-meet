@@ -257,8 +257,7 @@ quadlets:
   - file: havora-meet-jvb.container
   - file: havora-meet-web.container
   - file: havora-meet-api.container
-  # Asterisk vor Jigasi: apply startet der Reihe nach und wartet auf
-  # healthy, Jigasi ist erst gesund, wenn es bei Asterisk angemeldet ist
+  # Asterisk vor Jigasi: Jigasi meldet sich beim Start dort an
   - file: havora-meet-sip.container
     when: "config.meet.dialin.enabled"
   - file: havora-meet-jigasi.container

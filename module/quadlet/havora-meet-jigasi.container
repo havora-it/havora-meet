@@ -23,8 +23,10 @@ NoNewPrivileges=true
 DropCapability=all
 LogDriver=journald
 LogOpt=tag=jigasi
-# Gesund nur, wenn das SIP-Konto bei Asterisk angemeldet ist
-HealthCmd=curl -fsS -o /dev/null http://127.0.0.1:8788/about/health
+# /about/health meldet ohne Testanruf (HEALTH_CHECK_SIP_URI) immer „GW not
+# ready“; gesund heißt hier: Jigasi läuft. Die Anmeldung bei Asterisk prüft
+# havora status (Telefoneinwahl)
+HealthCmd=curl -fsS -o /dev/null http://127.0.0.1:8788/about/version
 HealthInterval=30s
 HealthTimeout=10s
 HealthStartPeriod=120s
