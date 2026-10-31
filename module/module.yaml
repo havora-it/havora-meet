@@ -223,7 +223,7 @@ files:
     reload: [havora-meet-sip.service]
     restart: true
   # AD-Gruppen aus meet.access.user_groups anlegen, falls sie fehlen
-  # (havora-meet-groups.service, als root)
+  # (havora-meet-groups.service als root, ausgelöst vom Timer)
   - template: groups.json.j2
     dest: /etc/havora/meet-groups.json
     reload: [havora-meet-groups.service]
@@ -260,4 +260,6 @@ quadlets:
   - file: havora-meet-sip.container
     when: "config.meet.dialin.enabled"
 enable:
-  - havora-meet-groups.service
+  # AD-Gruppen: erster Lauf 1 min nach apply (Samba startet dort erst nach
+  # den Units), dann stündlich
+  - havora-meet-groups.timer

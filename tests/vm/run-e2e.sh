@@ -245,7 +245,7 @@ check "coturn healthy" healthy turn coturn
 check "Caddy healthy" healthy proxy caddy
 check "Zertifikat *.$domain von der ACME-CA" pc zertifikat
 check "Wurzel der Test-CA im Host" sut "cp /root/e2e-acme-root.pem /usr/local/share/ca-certificates/e2e-acme.crt && update-ca-certificates >/dev/null"
-check "AD-Gruppe havora-meet-users angelegt (havora-meet-groups.service)" sut "systemctl is-active -q havora-meet-groups.service && samba-tool group show havora-meet-users | grep -q 'Konferenzen eröffnen'"
+check "AD-Gruppe havora-meet-users angelegt (havora-meet-groups.timer)" sut "systemctl is-active -q havora-meet-groups.timer && timeout 900 sh -c 'until samba-tool group show havora-meet-users 2>/dev/null | grep -q \"Konferenzen eröffnen\"; do sleep 10; done'"
 check "Ports: 5222/5280/8095/8096/8097/8099 nur 127.0.0.1, UDP 10000 offen; Firewall-Snippet" sut "ss -Htln | awk '{print \$4}' | grep -E ':(5222|5280|8095|8096|8097|8099)\$' | sort -u | tr '\\n' ' ' | tee /dev/stderr | grep -qx '127.0.0.1:5222 127.0.0.1:5280 127.0.0.1:8095 127.0.0.1:8096 127.0.0.1:8097 127.0.0.1:8099 ' && ss -Huln | grep -q ':10000 ' && nft list set inet host public_udp | grep -q '10000' && nft list set inet host public_udp | grep -q '22000-22099' && ! nft list set inet host public_tcp | grep -Eq '506[0-9]'"
 check "Container: read-only, keine Capabilities, Speichergrenzen" containers_locked
 check "Secrets nur für hv-meet (0600)" sut "for f in prosody.env jicofo.env jvb.env jigasi.env api/api.json asterisk/pjsip.conf; do test \"\$(stat -c '%a %U' /srv/hv/meet/\$f)\" = '600 hv-meet' || { echo \$f; exit 1; }; done"

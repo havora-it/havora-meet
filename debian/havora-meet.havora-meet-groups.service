@@ -8,12 +8,6 @@ ConditionPathExists=/etc/havora/meet-groups.json
 
 [Service]
 Type=oneshot
-RemainAfterExit=yes
-ExecStart=/usr/sbin/havora-meet groups
-# Samba startet nach dem Entsperren später als diese Unit: erneut versuchen
-Restart=on-failure
-RestartSec=30s
-TimeoutStartSec=300
-
-[Install]
-WantedBy=multi-user.target
+# Bei der ersten Einrichtung startet bzw. provisioniert Samba noch: warten
+ExecStart=/usr/sbin/havora-meet groups --wait 600
+TimeoutStartSec=900

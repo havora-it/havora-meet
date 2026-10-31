@@ -3,6 +3,7 @@
 havora-meet \- Hilfsbefehle der Videokonferenz (Jitsi) auf Havora-Servern
 .SH SYNOPSIS
 .B havora-meet groups
+[\fB\-\-wait\fR \fIsek\fR]
 .br
 .B havora-meet pin
 .I raum
@@ -27,9 +28,13 @@ Konto mit dem Link bei, sobald jemand mit Konto in der Konferenz ist.
 .TP
 .B groups
 Legt die AD-Gruppen aus meet.access.user_groups an, falls sie fehlen (leer,
-über havora-samba-exec). Läuft als havora-meet-groups.service nach jedem
-.B havora apply
-mit geänderter Gruppenliste.
+über havora-samba-exec);
+.B --wait
+.I sek
+wartet so lange auf den Samba-DC. Läuft als havora-meet-groups.service über
+havora-meet-groups.timer (1 Minute nach
+.BR "havora apply" ,
+dann stündlich).
 .TP
 .BI pin " raum"
 Zeigt die Konferenz-PIN eines Raums (legt sie beim ersten Mal an), z. B.

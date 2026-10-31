@@ -1,14 +1,18 @@
 #!/usr/bin/python3
 """havora-meet: Werkzeug des Moduls meet (Videokonferenz) auf dem Host.
 
-  havora-meet groups        AD-Gruppen aus meet.access.user_groups anlegen,
-                            falls sie fehlen (havora-meet-groups.service)
+  havora-meet groups [--wait <sek>]
+                            AD-Gruppen aus meet.access.user_groups anlegen,
+                            falls sie fehlen (havora-meet-groups.service);
+                            --wait: so lange auf den Samba-DC warten (erste
+                            Einrichtung: Samba startet bzw. provisioniert noch)
   havora-meet pin <raum>    Konferenz-PIN eines Raums anzeigen bzw. anlegen
                             (Telefoneinwahl), z. B. für Einladungen
 """
 import json
 import subprocess
 import sys
+import time
 import urllib.parse
 import urllib.request
 
@@ -17,9 +21,21 @@ SAMBA_EXEC = "/usr/sbin/havora-samba-exec"
 API = "http://127.0.0.1:8096"
 
 
-def groups():
+def samba_ready():
+    out = subprocess.run([SAMBA_EXEC, "samba-tool", "group", "list"], capture_output=True, text=True, timeout=120,
+                         stdin=subprocess.DEVNULL)
+    return out.returncode == 0
+
+
+def groups(wait=0):
     with open(GROUPS) as f:
         cfg = json.load(f)
+    end = time.time() + wait
+    while not samba_ready():
+        if time.time() >= end:
+            print("FEHLER Samba-DC nicht bereit (samba-tool group list)", file=sys.stderr)
+            return 1
+        time.sleep(10)
     created = []
     for name in cfg["groups"]:
         out = subprocess.run([SAMBA_EXEC, "samba-tool", "group", "show", name], capture_output=True, text=True,
@@ -54,6 +70,8 @@ def pin(room):
 def main(argv):
     if len(argv) == 2 and argv[1] == "groups":
         return groups()
+    if len(argv) == 4 and argv[1] == "groups" and argv[2] == "--wait" and argv[3].isdigit():
+        return groups(int(argv[3]))
     if len(argv) == 3 and argv[1] == "pin":
         return pin(argv[2])
     print(__doc__.strip(), file=sys.stderr)
