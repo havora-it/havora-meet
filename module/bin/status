@@ -110,7 +110,9 @@ def asterisk(command):
                 "podman", "exec", "havora-meet-sip", "asterisk", "-rx", command]
     out = subprocess.run(args, capture_output=True, text=True, timeout=20, cwd="/")
     if out.returncode != 0:
-        raise OSError((out.stderr or out.stdout).strip()[:200] or f"Exit {out.returncode}")
+        # Ohne Warnungen von Podman (z. B. cgroup-Manager ohne Sitzung)
+        lines = [x for x in (out.stderr or out.stdout).splitlines() if x.strip() and "level=warning" not in x]
+        raise OSError(" ".join(lines)[:200] or f"Exit {out.returncode}")
     return out.stdout
 
 
@@ -136,7 +138,8 @@ def check(name, fn):
         state, text = fn()
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
         state, text = 3, f"nicht prüfbar: {e}"
-    print(f'{state} "{name}" - {text}')
+    # Eine Zeile je Dienst (Format des Local-Checks)
+    print(f'{state} "{name}" - {" ".join(str(text).split())}')
 
 
 def main():

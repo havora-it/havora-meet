@@ -224,9 +224,11 @@ files:
     restart: true
   # AD-Gruppen aus meet.access.user_groups anlegen, falls sie fehlen
   # (havora-meet-groups.service als root, ausgelöst vom Timer)
+  # Neue Liste: Timer neu starten (nächster Lauf nach 1 min); den Dienst
+  # selbst nicht, er wartet ggf. auf Samba und hielte apply auf
   - template: groups.json.j2
     dest: /etc/havora/meet-groups.json
-    reload: [havora-meet-groups.service]
+    reload: [havora-meet-groups.timer]
     restart: true
   # Adressen und Schalter für bin/status (ohne Secrets)
   - template: status.env.j2

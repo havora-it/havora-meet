@@ -508,3 +508,13 @@ def test_status_conference_down(st, tmp_path, monkeypatch, capsys):
     assert out[0].startswith('2 "Videokonferenz" - meet.muster.de: Web:')
     assert out[1].startswith('2 "Videobridge" - nicht gesund')
     assert len(out) == 2
+
+
+def test_status_one_line(st, tmp_path, monkeypatch, capsys):
+    (tmp_path / "status.env").write_text(render("status.env.j2", configured(dialin={})))
+
+    def broken(cmd):
+        raise OSError("Fehler\nzweite Zeile")
+    monkeypatch.setattr(st, "asterisk", broken)
+    st.check("Telefoneinwahl", st.dialin)
+    assert capsys.readouterr().out == '3 "Telefoneinwahl" - nicht prüfbar: Fehler zweite Zeile\n'
