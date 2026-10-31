@@ -7,6 +7,7 @@ import http.client
 import importlib.machinery
 import importlib.util
 import json
+import re
 import threading
 import time
 import urllib.parse
@@ -282,3 +283,33 @@ def test_dialin_off(tmp_path):
         assert json.loads(get(s.server_port, "/havora-dialin/numbers")[2])["numbersEnabled"] is False
     finally:
         s.shutdown()
+
+
+def test_clients():
+    assert api.client_of(json.dumps({"room": "a", "android": True})) == "android"
+    assert api.client_of(json.dumps({"room": "a", "ios": True})) == "ios"
+    assert api.client_of(json.dumps({"room": "a", "electron": True})) == "electron"
+    assert api.client_of(json.dumps({"room": "a", "android": "true"})) is None
+    assert api.client_of("kaputt") is None and api.client_of(json.dumps({"room": "a"})) is None
+    c = {"public_url": "https://meet.muster.de"}
+    assert api.conference_url(c, "Teamrunde", {}, "T", "android") == "org.jitsi.meet://meet.muster.de/Teamrunde?jwt=T"
+    assert api.conference_url(c, "Teamrunde", {}, "T", "electron") == "jitsi-meet://meet.muster.de/Teamrunde?jwt=T"
+
+
+@pytest.mark.parametrize("client,scheme", [("android", "org.jitsi.meet"), ("electron", "jitsi-meet")])
+def test_flow_app(servers, client, scheme):
+    c, port, _ = servers
+    state = json.dumps({"room": "Teamrunde", client: True, "config.prejoinConfig.enabled": False})
+    status, h, _ = get(port, "/havora-auth/login?state=" + urllib.parse.quote(state))
+    cookie = h["set-cookie"].split(";")[0]
+    q = urllib.parse.parse_qs(urllib.parse.urlsplit(h["location"]).query)
+    Provider.codes["code-app"] = {"challenge": q["code_challenge"][0], "nonce": q["nonce"][0]}
+    status, h, body = get(port, f"/havora-auth/callback?code=code-app&state={q['state'][0]}", cookie)
+    assert status == 200 and "location" not in h
+    page = body.decode()
+    app = re.search(r'id="app" href="([^"]+)"', page).group(1)
+    web = re.search(r'id="web" href="([^"]+)"', page).group(1)
+    assert app.startswith(f"{scheme}://meet.muster.de/Teamrunde?jwt=")
+    assert web.startswith("https://meet.muster.de/Teamrunde?jwt=")
+    assert f'content="0; url={app}"' in page
+    assert h["referrer-policy"] == "no-referrer"

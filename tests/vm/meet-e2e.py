@@ -130,7 +130,7 @@ def jwt_claims(token):
 
 # --- SSO: Konferenz eröffnen wie Jitsi Meet (tokenAuthUrl) ------------------
 
-def sso_login(user, room, expect_denied=False):
+def sso_login(user, room, expect_denied=False, client=None):
     """Authelia (Passwort + TOTP), dann tokenAuthUrl von Jitsi Meet bis zur Rückkehr mit JWT."""
     idm = identity()
     sso = f"https://{host('sso')}"
@@ -142,7 +142,11 @@ def sso_login(user, room, expect_denied=False):
     a = b.json("POST", f"{sso}/api/secondfactor/totp", {"token": idm.fresh_totp(idm.state()[f"totp_{user}"])})
     if a.get("status") != "OK":
         fail(f"Authelia, TOTP: {a}")
-    st = json.dumps({"room": room, "roomSafe": room.lower(), "config.prejoinConfig.enabled": False})
+    state = {"room": room, "roomSafe": room.lower(), "config.prejoinConfig.enabled": False}
+    if client:
+        # wie die Apps: Jitsi Meet setzt android/ios bzw. electron im state
+        state[client] = True
+    st = json.dumps(state)
     url = f"https://{host('meet')}/havora-auth/login?state=" + urllib.parse.quote(st)
     notes = []
     for _ in range(15):
@@ -161,6 +165,8 @@ def sso_login(user, room, expect_denied=False):
                 break
             continue
         page = data.decode(errors="replace")
+        if client and status == 200 and u.hostname == host("meet") and "/havora-auth/callback" in u.path:
+            return page, ", ".join(notes)
         if expect_denied and u.hostname == host("meet") and status == 403:
             text = re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", page))).strip()
             return None, text
@@ -189,6 +195,70 @@ def step_sso(user, room):
     ok(f"{user}: SSO über Authelia (Passwort + TOTP{', ' + notes if notes else ''}) → meet-api → zurück nach "
        f"https://{host('meet')}/{room} mit JWT (iss havora, room *, {c['context']['user']['name']}, "
        f"{int(c['exp'] - time.time())} s gültig)")
+
+
+def step_sso_app(user, room, client):
+    """Anmeldung aus der App: Seite mit Deep Link (org.jitsi.meet:// bzw. jitsi-meet://) und JWT."""
+    page, notes = sso_login(user, room, client=client)
+    scheme = {"android": "org.jitsi.meet", "ios": "org.jitsi.meet", "electron": "jitsi-meet"}[client]
+    m = re.search(r'id="app" href="([^"]+)"', page)
+    if not m:
+        fail(f"keine Rückkehr in die App: {page[:300]!r}")
+    link = html.unescape(m.group(1))
+    prefix = f"{scheme}://{host('meet')}/{room}?jwt="
+    if not link.startswith(prefix) or f'url={m.group(1)}' not in page:
+        fail(f"Deep Link {link[:80]}…, erwartet {prefix}…")
+    token = urllib.parse.parse_qs(urllib.parse.urlsplit(link.replace(scheme + "://", "https://")).query)["jwt"][0]
+    if jwt_claims(token)["context"]["user"]["id"] != user:
+        fail("JWT für den falschen Nutzer")
+    # Das JWT aus dem Deep Link gilt bei Prosody wie im Browser
+    b = Bosh("meet.jitsi", token=token, room=room)
+    good, jid = b.login()
+    if not good:
+        fail(f"JWT aus dem Deep Link abgewiesen: {jid}")
+    b.close()
+    ok(f"{client}: Anmeldung im Browser des Systems, Rückkehr per {scheme}://{host('meet')}/{room}?jwt=… "
+       f"(Weiterleitung und Knopf), JWT gilt bei Prosody")
+
+
+def step_app_endpoints():
+    """Was die Apps vom Server laden: config.js, external_api.js (Electron), XMPP über WebSocket und BOSH."""
+    b = Browser()
+    status, _, data = b.request("GET", f"https://{host('meet')}/config.js")
+    js = data.decode(errors="replace")
+    want = [f"config.websocket = 'wss://{host('meet')}/xmpp-websocket'", f"config.bosh = 'https://{host('meet')}/http-bind'",
+            "config.hosts.domain = 'meet.jitsi'", "config.hosts.anonymousdomain = 'guest.meet.jitsi'",
+            f"config.tokenAuthUrl = 'https://{host('meet')}/havora-auth/login?state={{state}}'"]
+    missing = [w for w in want if w not in js]
+    if status != 200 or missing:
+        fail(f"config.js: HTTP {status}, fehlt {missing}")
+    status, _, data = b.request("GET", f"https://{host('meet')}/external_api.js")
+    if status != 200 or b"JitsiMeetExternalAPI" not in data:
+        fail(f"external_api.js: HTTP {status}")
+    # XMPP über WebSocket (Apps nutzen config.websocket)
+    sock = socket.create_connection((ADDR, 443), timeout=10)
+    tls = context().wrap_socket(sock, server_hostname=host("meet"))
+    key = base64.b64encode(os.urandom(16)).decode()
+    tls.sendall((f"GET /xmpp-websocket?room=apptest HTTP/1.1\r\nHost: {host('meet')}\r\nUpgrade: websocket\r\n"
+                 f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n"
+                 "Sec-WebSocket-Protocol: xmpp\r\n\r\n").encode())
+    head = tls.recv(1024).decode(errors="replace")
+    accept = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
+    if not head.startswith("HTTP/1.1 101") or accept not in head or "xmpp" not in head.lower():
+        fail(f"WebSocket /xmpp-websocket: {head.splitlines()[0] if head else 'keine Antwort'}")
+    # Stream öffnen (RFC 7395) und Antwort lesen
+    frame = "<open xmlns='urn:ietf:params:xml:ns:xmpp-framing' to='guest.meet.jitsi' version='1.0'/>".encode()
+    mask = os.urandom(4)
+    tls.sendall(bytes([0x81, 0x80 | len(frame)]) + mask + bytes(c ^ mask[i % 4] for i, c in enumerate(frame)))
+    data = b""
+    end = time.time() + 10
+    while b"mechanism" not in data and time.time() < end:
+        data += tls.recv(4096)
+    tls.close()
+    if b"ANONYMOUS" not in data:
+        fail(f"XMPP über WebSocket: keine SASL-Angebote: {data[:200]!r}")
+    ok(f"Apps: config.js (WebSocket, BOSH, Gast-Domain, tokenAuthUrl), external_api.js, XMPP über "
+       f"wss://{host('meet')}/xmpp-websocket (101, Stream mit SASL ANONYMOUS auf der Gast-Domain)")
 
 
 def step_sso_denied(user, room):
@@ -681,6 +751,8 @@ def main():
     steps = {
         "sso": lambda: step_sso(args[1], args[2]),
         "sso-denied": lambda: step_sso_denied(args[1], args[2]),
+        "sso-app": lambda: step_sso_app(args[1], args[2], args[3]),
+        "app-endpoints": step_app_endpoints,
         "api": step_api_checks,
         "guest-before": lambda: step_guest_before(args[1]),
         "no-token": lambda: step_no_token(args[1]),

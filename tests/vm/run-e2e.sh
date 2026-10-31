@@ -273,6 +273,9 @@ check "e2e-anna in havora-meet-users, e2e-bert nicht" sut "samba-tool group addm
 check "meet-api: Rückweg ohne Cookie abgewiesen, ungültiger Raum" ext api
 check "e2e-bert (nicht in der Gruppe): Authelia verweigert, keine Konferenz" ext sso-denied e2e-bert teamrunde
 check "e2e-anna: SSO mit TOTP, zurück in den Raum mit JWT" ext sso e2e-anna teamrunde
+check "Android-App: Anmeldung im Browser, Rückkehr per org.jitsi.meet://…?jwt=" ext sso-app e2e-anna teamrunde android
+check "Desktop-App (Electron): Rückkehr per jitsi-meet://…?jwt=" ext sso-app e2e-anna teamrunde electron
+check "Endpunkte der Apps: config.js, external_api.js, XMPP über WebSocket" ext app-endpoints
 check "Ohne JWT bzw. mit falscher Signatur keine Anmeldung" ext no-token teamrunde
 check "Gast vor dem Gastgeber: Jicofo legt keine Konferenz an" ext guest-before teamrunde
 

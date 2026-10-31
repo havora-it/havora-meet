@@ -64,6 +64,10 @@ TEXT = {
                    "Bitte versuchen Sie es noch einmal.",
         "back": "Zurück zur Konferenz",
         "start": "Zur Startseite",
+        "app_title": "Angemeldet",
+        "app": "Sie sind angemeldet. Die App öffnet sich gleich wieder; falls nicht, tippen Sie unten.",
+        "app_open": "In der App öffnen",
+        "app_web": "Stattdessen im Browser teilnehmen",
     },
     "en": {
         "denied_title": "No access",
@@ -73,6 +77,10 @@ TEXT = {
         "expired": "Signing in took too long or was started in another window. Please try again.",
         "back": "Back to the conference",
         "start": "Start page",
+        "app_title": "Signed in",
+        "app": "You are signed in. The app opens again in a moment; if not, tap below.",
+        "app_open": "Open in the app",
+        "app_web": "Join in the browser instead",
     },
 }
 
@@ -154,8 +162,28 @@ def parse_state(raw):
     return room, hashes
 
 
-def conference_url(cfg, room, hashes, token=None):
+# Rückweg in die Apps: Jitsi Meet legt android/ios bzw. electron in den
+# state; die Apps öffnen tokenAuthUrl im Browser des Systems und nehmen das
+# Ergebnis über ihr eigenes Schema wieder an (Android/iOS: org.jitsi.meet,
+# jitsi-meet-electron: jitsi-meet), jeweils mit ?jwt= wie im Browser
+APP_SCHEMES = {"android": "org.jitsi.meet", "ios": "org.jitsi.meet", "electron": "jitsi-meet"}
+
+
+def client_of(raw):
+    """android, ios, electron oder None (Browser) aus dem state von Jitsi Meet."""
+    try:
+        state = json.loads(raw) if raw else {}
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(state, dict):
+        return None
+    return next((c for c in APP_SCHEMES if state.get(c) is True), None)
+
+
+def conference_url(cfg, room, hashes, token=None, client=None):
     url = cfg["public_url"].rstrip("/") + "/" + urllib.parse.quote(room, safe="")
+    if client in APP_SCHEMES:
+        url = APP_SCHEMES[client] + "://" + url.split("://", 1)[1]
     if token:
         url += "?jwt=" + token
     if hashes:
@@ -319,6 +347,20 @@ def page(cfg, title, text, link=None, label=None):
             f"<a href=\"{html.escape(link)}\">{html.escape(label)}</a></body></html>").encode()
 
 
+def app_page(cfg, app, web):
+    """Rückweg in die App (Deep Link) mit Knopf und Weg in den Browser."""
+    t = TEXT.get(cfg.get("language"), TEXT["de"])
+    a, w = html.escape(app, quote=True), html.escape(web, quote=True)
+    return (f"<!DOCTYPE html><html lang=\"{html.escape(cfg.get('language', 'de'))}\"><head><meta charset=\"utf-8\">"
+            "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
+            f"<meta http-equiv=\"refresh\" content=\"0; url={a}\"><title>{html.escape(t['app_title'])}</title>"
+            "<style>body{font-family:sans-serif;max-width:36em;margin:4em auto;padding:0 1em;line-height:1.5}"
+            "a{display:block;margin-top:1em}</style></head><body>"
+            f"<h1>{html.escape(t['app_title'])}</h1><p>{html.escape(t['app'])}</p>"
+            f"<a id=\"app\" href=\"{a}\">{html.escape(t['app_open'])}</a>"
+            f"<a id=\"web\" href=\"{w}\">{html.escape(t['app_web'])}</a></body></html>").encode()
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "havora-meet-api"
     sys_version = ""
@@ -391,7 +433,8 @@ class Handler(BaseHTTPRequestHandler):
         verifier = secrets.token_urlsafe(48)
         challenge = b64url(hashlib.sha256(verifier.encode()).digest())
         oauth_state, nonce = secrets.token_urlsafe(24), secrets.token_urlsafe(24)
-        sealed = seal(self.cfg, {"s": oauth_state, "v": verifier, "n": nonce, "r": room, "h": hashes})
+        client = client_of(q.get("state"))
+        sealed = seal(self.cfg, {"s": oauth_state, "v": verifier, "n": nonce, "r": room, "h": hashes, "c": client})
         cookie = f"{COOKIE}={sealed}; Path=/havora-auth/; Max-Age={COOKIE_LIFETIME}; HttpOnly; Secure; SameSite=Lax"
         return self.redirect(self.oidc.authorize_url(oauth_state, challenge, nonce), {"Set-Cookie": cookie})
 
@@ -421,6 +464,14 @@ class Handler(BaseHTTPRequestHandler):
                              "text/html; charset=utf-8", clear)
         log(f"Anmeldung: {user['id']} eröffnet Konferenz {data['r']}")
         token = make_jwt(self.cfg, user)
+        client = data.get("c")
+        if client in APP_SCHEMES:
+            # Seite statt Weiterleitung: Browser folgen einem fremden Schema
+            # nach einer Weiterleitungskette nicht immer ohne Zutun
+            app = conference_url(self.cfg, data["r"], data.get("h") or {}, token, client)
+            web = conference_url(self.cfg, data["r"], data.get("h") or {}, token)
+            return self.send(200, app_page(self.cfg, app, web), "text/html; charset=utf-8",
+                             dict(clear, **{"Referrer-Policy": "no-referrer"}))
         return self.redirect(conference_url(self.cfg, data["r"], data.get("h") or {}, token), clear)
 
     # Telefoneinwahl

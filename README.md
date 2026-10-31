@@ -33,6 +33,22 @@ havora-proxy leitet `meet.<domain>` weiter: `/http-bind` und `/xmpp-websocket` d
 - **Gäste** (`meet.guests.enabled`, Standard an) treten ohne Konto über die Gast-Domain bei. Solange niemand mit JWT da ist, legt Jicofo die Konferenz nicht an (Jitsi zeigt „Warten auf den Gastgeber“). Die Moderation kann zusätzlich den Warteraum (Lobby) einschalten. Wer mit JWT kommt, wird Moderator.
 - **Warum dieser Weg (schlankster wartbarer):** Prosody prüft JWT von Haus aus (`token_verification`), Jitsi Meet kennt `tokenAuthUrl` mit `{state}`. Fehlt nur der Schritt OIDC → JWT. meet-api ist ein kleines Python-Programm ohne Abhängigkeiten außer der Standardbibliothek (wie die übrigen Havora-Werkzeuge), läuft im offiziellen Python-Image und nutzt den Mechanismus `oidc_clients`/`allowed_groups` von havora-core, ohne Änderung an havora-identity. Verworfen: Forward-Auth über Authelia (bräuchte Regeln je Gruppe in havora-identity, und Jitsi braucht trotzdem ein JWT), fertige Adapter (jitsi-openid, jitsi-keycloak-adapter: weitere Laufzeiten bzw. Keycloak-spezifisch), ein Prosody-Modul in Lua (schwer zu testen, an die Prosody-Version gebunden), LDAP in Prosody (Passwort im Browser statt SSO mit 2FA).
 
+## Apps (Android, iOS, Desktop)
+
+Die offiziellen Apps von Jitsi (Jitsi Meet für Android/iOS, jitsi-meet-electron für den Desktop) laufen gegen `meet.<domain>` ohne Änderung an den Apps: In den Einstellungen der App „Server-URL“ `https://meet.<domain>` eintragen bzw. einen Link `https://meet.<domain>/<raum>` öffnen.
+
+- **Anmeldung zum Eröffnen, derselbe Weg wie im Browser:** Die Apps öffnen `tokenAuthUrl` im **Browser des Systems** und legen dabei `android`/`ios` bzw. `electron` in den state. meet-api meldet über Authelia an (OIDC mit 2FA, wie im Web) und schickt das JWT über das Schema der App zurück: `org.jitsi.meet://meet.<domain>/<raum>?jwt=…` (Android, iOS) bzw. `jitsi-meet://meet.<domain>/<raum>?jwt=…` (Desktop). Statt einer Weiterleitung kommt eine kleine Seite, die sofort weiterleitet und einen Knopf „In der App öffnen“ zeigt (Browser folgen einem fremden Schema nach einer Weiterleitungskette nicht immer ohne Zutun), dazu „Stattdessen im Browser teilnehmen“. Im Browser ist die Anmeldung angenehmer (Passwort-Manager, gemerkte Sitzung bei Authelia); eine Anmeldung in der App selbst (Prosody-Passwort) gibt es bewusst nicht, sie hätte weder SSO noch 2FA.
+- **Gäste** treten in den Apps wie im Browser ohne Konto bei.
+- **Server:** gültiges Wildcard-Zertifikat (havora-proxy), XMPP über WebSocket `wss://meet.<domain>/xmpp-websocket` (die Apps nutzen `config.websocket`) und BOSH, `config.js` und `external_api.js` (lädt die Desktop-App) über havora-proxy; TURN über TLS auf 443 für Mobilnetze (havora-turn, XEP-0215). `/colibri-ws` gibt es seit Jitsi stable-11248 nicht mehr (upstream entfernt, der Kanal zur Videobridge läuft über SCTP in der Medienverbindung).
+- **Geprüft (E2E):** Endpunkte der Apps (config.js mit WebSocket/BOSH/Gast-Domain/tokenAuthUrl, external_api.js, WebSocket-Upgrade und XMPP-Stream), Anmeldung mit state wie aus Android bzw. Electron bis zum Deep Link, das JWT aus dem Deep Link gilt bei Prosody. *Nicht geprüft:* die Apps selbst auf einem Gerät bzw. Emulator.
+
+### Prüfanleitung Apps (von Hand)
+
+1. **Android** (Jitsi Meet aus Google Play bzw. F-Droid): Einstellungen → Server-URL `https://meet.<domain>`. Raum `test` betreten → „Warten auf den Gastgeber“ → „Ich bin der Gastgeber“ → Browser öffnet sich mit Authelia → Anmeldung mit 2FA → Seite „Angemeldet“ → App öffnet sich wieder (sonst „In der App öffnen“ tippen) → man ist Moderator. Dann mit einem zweiten Gerät bzw. im Browser als Gast beitreten: Bild und Ton in beide Richtungen, einmal im WLAN und einmal nur im Mobilnetz (TURN über 443).
+2. **Desktop** (jitsi-meet-electron): Einstellungen → Server-URL `https://meet.<domain>`, Raum betreten, „Ich bin der Gastgeber“ → Browser → Anmeldung → Browser fragt „jitsi-meet öffnen?“ → zulassen → die App betritt den Raum als Moderator.
+3. **Gast in der App:** Link `https://meet.<domain>/test` an jemanden ohne Konto schicken; er tritt bei, sobald der Gastgeber da ist.
+4. Mit Telefoneinwahl: im Einladungsdialog Nummer und PIN prüfen und anrufen.
+
 ## Telefoneinwahl (`meet.dialin`, ADR 0026)
 
 ```
