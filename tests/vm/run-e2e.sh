@@ -110,14 +110,53 @@ memory() {
 # Test-Telefonanlage (Asterisk aus dem Image havora-meet/asterisk, rootful)
 # im Namespace extern: Registrar für die Nebenstelle 4977
 pbx_start() {
+	cert=${1:-pbx}
 	sut "set -e
+		# TLS: eigene Test-CA (im Host vertraut), Zertifikat für pbx.e2e-pbx.test,
+		# Name per unbound auf 192.0.2.7 (Asterisk liest /etc/hosts nicht)
+		d=/root/e2e-pbx-tls
+		if [ ! -s \$d/ca.pem ]; then
+			install -d -m 700 \$d
+			openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 30 -subj '/CN=E2E PBX CA' \
+				-addext 'basicConstraints=critical,CA:TRUE' -keyout \$d/ca.key -out \$d/ca.pem 2>/dev/null
+			openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj '/CN=pbx.e2e-pbx.test' \
+				-keyout \$d/pbx.key -out \$d/pbx.csr 2>/dev/null
+			printf 'subjectAltName=DNS:pbx.e2e-pbx.test\\n' >\$d/ext
+			openssl x509 -req -in \$d/pbx.csr -CA \$d/ca.pem -CAkey \$d/ca.key -CAcreateserial -days 30 \
+				-extfile \$d/ext -out \$d/pbx.pem 2>/dev/null
+			# Fremdes Zertifikat (unbekannte CA) für die Gegenprobe
+			openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 30 -subj '/CN=pbx.e2e-pbx.test' \
+				-addext 'subjectAltName=DNS:pbx.e2e-pbx.test' -keyout \$d/fremd.key -out \$d/fremd.pem 2>/dev/null
+			cp \$d/ca.pem /usr/local/share/ca-certificates/e2e-pbx.crt
+			update-ca-certificates >/dev/null
+			install -d /etc/unbound/unbound.conf.d
+			printf 'server:\\n  local-zone: \"e2e-pbx.test.\" static\\n  local-data: \"pbx.e2e-pbx.test. 60 IN A 192.0.2.7\"\\n' \
+				>/etc/unbound/unbound.conf.d/e2e-pbx.conf
+			! systemctl is-active -q unbound || systemctl restart unbound
+		fi
+		cert=$cert
+		install -d /root/e2e/pbx/tls
+		cp \$d/\$cert.pem /root/e2e/pbx/tls/pbx.pem
+		cp \$d/\$cert.key /root/e2e/pbx/tls/pbx.key
 		podman rm -f e2e-pbx >/dev/null 2>&1 || true
 		chmod -R a+rX /root/e2e/pbx
 		podman run -d --name e2e-pbx --network ns:/run/netns/extern -v /root/e2e/pbx:/etc/asterisk:ro \
 			--tmpfs /var/spool/asterisk:rw,mode=1777 --tmpfs /var/log/asterisk:rw,mode=1777 \
 			--tmpfs /var/run/asterisk:rw,mode=1777 registry.havora-it.de/havora-meet/asterisk:22 asterisk -f -n -q >/dev/null
 		timeout 60 sh -c 'until podman exec e2e-pbx asterisk -rx \"core show uptime\" >/dev/null 2>&1; do sleep 2; done'
-		echo OK Test-Telefonanlage 192.0.2.7:5160 im Namespace extern"
+		echo OK Test-Telefonanlage pbx.e2e-pbx.test 192.0.2.7:5161 TLS im Namespace extern, Zertifikat \$cert"
+}
+# Gegenprobe: Telefonanlage mit Zertifikat einer unbekannten CA, Asterisk
+# darf sich nicht anmelden; danach wieder das richtige
+tls_untrusted() {
+	pbx_start fremd || return 1
+	ast "pjsip send register pbx" >/dev/null
+	sut "timeout 120 sh -c 'until journalctl -q -t asterisk --since -2min | grep -q \"certificate is untrusted\"; do sleep 3; done'; journalctl -q -t asterisk --since -2min | grep -m1 'certificate is untrusted'" || return 1
+	rc=0
+	ast "pjsip show registrations" | grep 'pbx/' | tee /dev/stderr | grep -q ' Registered' && rc=1
+	pbx_start || return 1
+	ast "pjsip send register pbx" >/dev/null
+	return $rc
 }
 # Namespace extern nach dem Neustart neu (wie checks.sh testnetz, ohne Pebble/Knot)
 netns() {
@@ -268,11 +307,16 @@ check "AD-Gruppe havora-meet-users angelegt (havora-meet-groups.timer)" sut "sys
 check "Ports: 5222/5280/8095/8096/8097/8099 nur 127.0.0.1, UDP 10000 offen; Firewall-Snippet" sut "ss -Htln | awk '{print \$4}' | grep -E ':(5222|5280|8095|8096|8097|8099)\$' | sed 's/^\[::ffff:\(.*\)\]/\1/' | sort -u | tr '\\n' ' ' | tee /dev/stderr | grep -qx '127.0.0.1:5222 127.0.0.1:5280 127.0.0.1:8095 127.0.0.1:8096 127.0.0.1:8097 127.0.0.1:8099 ' && ss -Huln | grep -q ':10000 ' && nft get element inet host public_udp '{ 10000 }' >/dev/null && nft get element inet host public_udp '{ 22000, 22099 }' >/dev/null && ! nft list set inet host public_tcp | grep -Eq '506[0-9]'"
 check "Container: read-only, keine Capabilities, Speichergrenzen" containers_locked
 check "Secrets nur für hv-meet (0600)" sut "for f in prosody.env jicofo.env jvb.env jigasi.env api/api.json asterisk/pjsip.conf; do test \"\$(stat -c '%a %U' /srv/hv/meet/\$f)\" = '600 hv-meet' || { echo \$f; exit 1; }; done"
-check "Asterisk: Nebenstelle 4977 bei der Test-Telefonanlage angemeldet, Jigasi bei Asterisk" registered
+check "Nutzer aus der Antwortdatei (admin.test) in havora-meet-users" sut "timeout 300 sh -c 'until samba-tool group listmembers havora-meet-users 2>/dev/null | grep -qx admin.test; do sleep 10; done'"
+check "Asterisk: Nebenstelle 4977 per TLS bei der Test-Telefonanlage angemeldet, Jigasi bei Asterisk" registered
+check "Asterisk minimal: ein Kanaltreiber, kein AMI/ARI/HTTP, keine Registrierung von Telefonen" sut "m=\$(systemd-run --quiet --machine=hv-meet@ --user --pipe --wait podman exec havora-meet-sip asterisk -rx 'module show'); echo \"\$m\" | tail -1; test \"\$(echo \"\$m\" | grep -Eo '^chan_[a-z_]+' | xargs)\" = chan_pjsip && ! echo \"\$m\" | grep -Eq '^(res_ari|res_http_websocket|res_manager|app_voicemail|app_confbridge|res_pjsip_endpoint_identifier_ip|res_pjsip_endpoint_identifier_anonymous)'"
+check "TLS: Telefonanlage mit Zertifikat einer fremden CA abgewiesen" tls_untrusted
+check "Nebenstelle mit gültigem Zertifikat wieder angemeldet" registered
 check "Prosody: Dienstkonten focus, jvb, jigasi" sut "ls /srv/hv/meet/prosody/data/auth%2emeet%2ejitsi/accounts/ | sort | xargs | grep -qx 'focus.dat jigasi.dat jvb.dat'"
 check "Status ohne WARN/CRIT (Videokonferenz, Videobridge, Telefoneinwahl)" status_green
 sut "havora status" >"$out-status.txt" 2>&1
 sed 's/^/       /' "$out-status.txt" | grep -i -E 'video|telefon|turn|meet'
+check "Status: Anmeldung über TLS mit Zertifikatsprüfung, SRTP optional" sh -c "grep -q 'angemeldet über TLS (verschlüsselt, Zertifikat geprüft), SRTP optional' '$out-status.txt'"
 check "Speicher nach dem Start" memory "nach Start"
 
 echo "== Anmeldung (SSO über Authelia → meet-api → JWT)"
@@ -296,11 +340,14 @@ check "Gastgeber (JWT) von außen: Konferenz anlegen, beitreten, Moderation" dia
 check "Gast aus der Lobby vom Gastgeber hereingelassen, in der Konferenz" guest_result
 check "Zweiter Gast (Gastgeber schon da): Lobby, hereingelassen" ext guest teamrunde 90
 check "Anruf über die Test-Telefonanlage mit PIN" call_pin
+check "Status während des Anrufs: Sprache per SRTP verschlüsselt" sut "timeout 90 sh -c 'until havora status 2>/dev/null | grep -q \"davon 1 mit verschlüsselter Sprache\"; do sleep 3; done'; havora status 2>/dev/null | grep 'Gespräch'; journalctl -q -t asterisk --since '-5min' | grep -q 'Signalisierung verschlüsselt ja' && journalctl -q -t asterisk --since '-5min' | grep -q 'Sprache verschlüsselt (SRTP) ja'"
 check "Gastgeber: Videobridge 192.0.2.1:10000 antwortet auf ICE, Telefonteilnehmer (Jigasi) aus der Lobby im Raum" host_result
 check "TURN-Zugang aus XEP-0215 bei coturn (Allocate UDP/TCP 3478, TLS 443)" ext turn 192.0.2.1
 check "Asterisk-Log: PIN geprüft, an Jigasi weitergereicht" sut "journalctl -q -t asterisk --since '-10min' | grep -q 'PIN passt zu teamrunde@muc.meet.jitsi' && journalctl -q -t asterisk --since '-10min' | grep -q 'PJSIP/jigasi'"
 check "Jigasi-Log: Raum aus X-Room-Name, Konferenz beigetreten" sut "journalctl -q -t jigasi --since '-10min' | grep -q 'Joined room: teamrunde@muc.meet.jitsi'"
-check "Falsche PIN: dreimal abgewiesen, keine Konferenz" sut "podman exec e2e-pbx asterisk -rx 'channel originate PJSIP/4977 extension 11111111@caller' >/dev/null; sleep 75; journalctl -q -t asterisk --since '-2min' | grep -c 'PIN ungültig' | grep -qx 3"
+check "Eigene Ansage (Datei unter /srv/hv/meet/ansagen) statt der eingebauten" sut "install -d -o hv-meet -g hv-meet /srv/hv/meet/ansagen/de && systemd-run --quiet --machine=hv-meet@ --user --pipe --wait podman exec havora-meet-sip cat /var/lib/asterisk/sounds/de/havora/invalid-pin.wav >/srv/hv/meet/ansagen/de/invalid-pin.wav && chmod 644 /srv/hv/meet/ansagen/de/invalid-pin.wav && test -s /srv/hv/meet/ansagen/de/invalid-pin.wav"
+check "Falsche PIN: dreimal abgewiesen, keine Konferenz" sut "podman exec e2e-pbx asterisk -rx 'channel originate PJSIP/4977 extension 11111111@caller' >/dev/null; sleep 75; journalctl -q -t asterisk --since '-2min' | grep -c 'PIN ungültig' | grep -qx 3 && journalctl -q -t asterisk --since '-2min' | grep -q 'Playback.*eigene/de/invalid-pin'"
+check "Gruppe nur ergänzt: e2e-anna (von Hand) bleibt nach erneutem Lauf Mitglied" sut "systemctl start havora-meet-groups.service && samba-tool group listmembers havora-meet-users | sort | xargs | tee /dev/stderr | grep -q 'admin.test e2e-anna'"
 check "SIP von außen nicht erreichbar (OPTIONS ohne Antwort)" sip_closed
 check "Alle HTTPS-Seiten (meet, sso, admin 403, unbekannt 404)" https_pages
 check "nmap von außen: TCP nur 80/443/3478/5349; UDP 10000, RTP-Bereich offen; SIP, Jigasi gesperrt" nmap_extern

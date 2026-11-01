@@ -59,10 +59,11 @@ meet:
     numbers:
       - {number: "+49 30 1234567-77"}
     sip:
-      registrar: "192.0.2.7:5160"
+      registrar: "pbx.e2e-pbx.test:5161"
       username: "4977"
       password: secret:sip_password
-      transport: udp
+      transport: tls
+    srtp: optional
 proxy:
   acme:
     ca: custom
