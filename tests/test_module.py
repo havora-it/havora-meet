@@ -578,3 +578,42 @@ def test_status_one_line(st, tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(st, "asterisk", broken)
     st.check("Telefoneinwahl", st.dialin)
     assert capsys.readouterr().out == '3 "Telefoneinwahl" - nicht prüfbar: Fehler zweite Zeile\n'
+
+
+def test_groups_answer_users_once(tmp_path, monkeypatch):
+    """Nutzer aus der Antwortdatei einmalig aufnehmen, nie entfernen (wie havora-chat)."""
+    hm = load_script(ROOT / "sbin" / "havora-meet", "havora_meet_tool")
+    ad = {"members": {"bert"}, "users": {"anna": "20261101120000.0Z", "bert": "20261101120001.0Z"}}
+    calls = []
+
+    class R:
+        def __init__(self, rc, out=""):
+            self.returncode, self.stdout, self.stderr = rc, out, ""
+
+    def samba(*args):
+        calls.append(args)
+        if args[:2] == ("group", "listmembers"):
+            return R(0, "".join(m + "\n" for m in sorted(ad["members"])))
+        if args[:2] == ("user", "show"):
+            when = ad["users"].get(args[2])
+            return R(0, f"dn: CN={args[2]}\nwhenCreated: {when}\n") if when else R(255)
+        if args[:2] == ("group", "addmembers"):
+            ad["members"].add(args[3])
+            return R(0)
+        raise AssertionError(args)
+
+    monkeypatch.setattr(hm, "samba", samba)
+    state = str(tmp_path / "state.json")
+    assert hm.add_members("havora-meet-users", ["anna", "bert", "carla"], state) == 0
+    assert ad["members"] == {"anna", "bert"}
+    assert sorted(json.load(open(state))["answer_users_added"]) == ["anna|20261101120000.0Z", "bert|20261101120001.0Z"]
+    # Admin nimmt anna heraus: bleibt draußen; carla bekommt ihr Konto: kommt hinein
+    ad["members"].discard("anna")
+    ad["users"]["carla"] = "20261101130000.0Z"
+    assert hm.add_members("havora-meet-users", ["anna", "bert", "carla"], state) == 0
+    assert ad["members"] == {"bert", "carla"}
+    # anna gelöscht und neu angelegt: gilt als neu
+    ad["users"]["anna"] = "20261102090000.0Z"
+    assert hm.add_members("havora-meet-users", ["anna"], state) == 0
+    assert "anna" in ad["members"]
+    assert not [c for c in calls if c[:2] == ("group", "removemembers")]

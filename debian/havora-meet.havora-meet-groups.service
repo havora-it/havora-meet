@@ -11,3 +11,6 @@ Type=oneshot
 # Bei der ersten Einrichtung startet bzw. provisioniert Samba noch: warten
 ExecStart=/usr/sbin/havora-meet groups --wait 600
 TimeoutStartSec=900
+# Vermerk, wen der Lauf schon aufgenommen hat (Nutzer aus der Antwortdatei)
+StateDirectory=havora-meet
+StateDirectoryMode=0700
