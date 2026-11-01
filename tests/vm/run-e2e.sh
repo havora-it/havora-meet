@@ -141,7 +141,7 @@ dialin_round() {
 	room=$1
 	where=$2
 	ice=$3
-	sut "rm -f /root/meet-e2e-ready /root/meet-host.log; $where python3 /root/meet-e2e.py host $room $ice 150 jigasi >/root/meet-host.log 2>&1 &
+	sut "rm -f /root/meet-e2e-ready /root/meet-host.log; $where python3 /root/meet-e2e.py host $room $ice 400 jigasi >/root/meet-host.log 2>&1 &
 		timeout 60 sh -c 'until test -f /root/meet-e2e-ready; do sleep 1; done'
 		echo OK Gastgeber im Raum $room" || return 1
 }
@@ -154,7 +154,7 @@ guest_result() {
 	sut "timeout 240 sh -c 'while pgrep -f \"meet-e2e.py guest\" >/dev/null; do sleep 2; done'; cat /root/meet-guest.log; ! grep -q '^FEHLER' /root/meet-guest.log && grep -q 'hereingelassen' /root/meet-guest.log"
 }
 host_result() {
-	sut "timeout 200 sh -c 'while pgrep -f \"meet-e2e.py host\" >/dev/null; do sleep 2; done'; cat /root/meet-host.log; ! grep -q '^FEHLER' /root/meet-host.log && grep -q 'Telefonteilnehmer im Raum' /root/meet-host.log && grep -q 'ICE-Prüfung' /root/meet-host.log"
+	sut "timeout 450 sh -c 'while pgrep -f \"meet-e2e.py host\" >/dev/null; do sleep 2; done'; cat /root/meet-host.log; ! grep -q '^FEHLER' /root/meet-host.log && grep -q 'Telefonteilnehmer im Raum' /root/meet-host.log && grep -q 'ICE-Prüfung' /root/meet-host.log"
 }
 call_pin() {
 	sut "set -e
@@ -257,7 +257,7 @@ check "havora validate (keine WARNUNG zu meet)" sh -c "ssh $ssh_opts root@$ip 'h
 check "havora apply -n: Quadlets, Firewall, Route, OIDC-Client" sut "havora apply -n >/tmp/plan.txt; for f in havora-meet-prosody.container havora-meet-jvb.container havora-meet-sip.container havora-meet-jigasi.container 50-meet.nft proxy.d/meet.caddy oidc_meet meet_jwt; do grep -q \"\$f\" /tmp/plan.txt || { echo \"fehlt: \$f\"; exit 1; }; done"
 sut "cat /tmp/plan.txt" >"$out-plan.txt" 2>&1
 check "havora apply" sut_long "havora apply"
-check "Container der Videokonferenz nach dem ersten apply aktiv" sut "timeout 900 sh -c 'until for c in prosody jicofo jvb web api jigasi sip; do systemctl --user -M hv-meet@ is-active -q havora-meet-\$c.service || exit 1; done; do sleep 5; done'"
+check "Container der Videokonferenz nach dem ersten apply aktiv" sut "timeout 900 sh -c 'while :; do n=0; for c in prosody jicofo jvb web api jigasi sip; do systemctl --user -M hv-meet@ is-active -q havora-meet-\$c.service || n=1; done; [ \$n = 0 ] && exit 0; sleep 5; done'"
 check "Idempotenz: apply -n leer" sut "havora apply -n | grep -qx 'Keine Änderungen.'"
 check "Prosody, Jicofo, Videobridge, Web, meet-api, Jigasi, Asterisk healthy" healthy meet "prosody jicofo jvb web api jigasi sip"
 check "coturn healthy" healthy turn coturn
@@ -313,9 +313,8 @@ echo "== Neustart"
 sut "systemctl reboot" 2>/dev/null
 check "Testserver wieder erreichbar" wait_sut
 check "rpool/hv entsperrt (Tang)" sut "timeout 120 sh -c 'until test \$(zfs get -H -o value keystatus rpool/hv) = available; do sleep 3; done'"
-check "Container der Videokonferenz nach Neustart aktiv" sut "timeout 900 sh -c 'until for c in prosody jicofo jvb web api jigasi sip; do systemctl --user -M hv-meet@ is-active -q havora-meet-\$c.service || exit 1; done; do sleep 5; done'"
+check "Container der Videokonferenz nach Neustart aktiv" sut "timeout 900 sh -c 'while :; do n=0; for c in prosody jicofo jvb web api jigasi sip; do systemctl --user -M hv-meet@ is-active -q havora-meet-\$c.service || n=1; done; [ \$n = 0 ] && exit 0; sleep 5; done'"
 check "Alle Container healthy nach Neustart" healthy meet "prosody jicofo jvb web api jigasi sip"
-check "Namespace extern und Test-Telefonanlage neu" sh -c "$(command -v true) && true"
 check "Namespace extern neu" netns
 check "Test-Telefonanlage neu" pbx_start
 check "Nebenstelle wieder angemeldet, Jigasi bei Asterisk" registered
