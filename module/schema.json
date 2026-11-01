@@ -1,8 +1,18 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$defs": {
-    "meet_ad_group": {"type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[^\"\\[\\]:;|=+*?<>/\\\\,#]+$", "description": "Name einer AD-Gruppe (sAMAccountName)"},
-    "meet_host_port": {"type": "string", "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*|[0-9.]+|\\[[0-9a-fA-F:]+\\])(:[0-9]{1,5})?$", "description": "Rechnername oder Adresse, optional mit Port (Standard 5060, bei TLS 5061)"}
+    "meet_ad_group": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[^\"\\[\\]:;|=+*?<>/\\\\,#]+$",
+      "description": "Name einer AD-Gruppe (sAMAccountName)"
+    },
+    "meet_host_port": {
+      "type": "string",
+      "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*|[0-9.]+|\\[[0-9a-fA-F:]+\\])(:[0-9]{1,5})?$",
+      "description": "Rechnername oder Adresse, optional mit Port (Standard 5060, bei TLS 5061)"
+    }
   },
   "properties": {
     "meet": {
@@ -17,7 +27,18 @@
           "default": {},
           "description": "Wer Konferenzen eröffnen darf: AD-Gruppen, auch verschachtelt. Fehlende Gruppen legt havora-meet leer im AD an",
           "properties": {
-            "user_groups": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/$defs/meet_ad_group"}, "default": ["havora-meet-users"], "description": "Mitglieder melden sich per SSO an und eröffnen Konferenzen (Moderation); Authelia weist alle anderen ab"}
+            "user_groups": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "$ref": "#/$defs/meet_ad_group"
+              },
+              "default": [
+                "havora-meet-users"
+              ],
+              "description": "Mitglieder melden sich per SSO an und eröffnen Konferenzen (Moderation); Authelia weist alle anderen ab"
+            }
           }
         },
         "guests": {
@@ -25,8 +46,20 @@
           "additionalProperties": false,
           "default": {},
           "properties": {
-            "enabled": {"type": "boolean", "default": true, "description": "Gäste ohne Konto treten mit dem Link bei (eigene Gast-Domain in Prosody). Sie warten, bis jemand mit Konto die Konferenz eröffnet hat; die Moderation kann zusätzlich einen Warteraum (Lobby) einschalten. false: nur Nutzer mit Konto"}
+            "enabled": {
+              "type": "boolean",
+              "default": true,
+              "description": "Gäste ohne Konto treten mit dem Link bei (eigene Gast-Domain in Prosody). Sie warten, bis jemand mit Konto die Konferenz eröffnet hat; die Moderation kann zusätzlich einen Warteraum (Lobby) einschalten. false: nur Nutzer mit Konto"
+            }
           }
+        },
+        "lobby": {
+          "enum": [
+            "always",
+            "off"
+          ],
+          "default": "always",
+          "description": "always: jeder Raum hat eine Lobby, auch solange er leer ist. Gäste (und Telefonteilnehmer) warten dort, bis jemand mit Konto (Moderation) sie hereinlässt; wer per SSO kommt, betritt den Raum direkt. Die Moderation kann die Lobby je Raum ausschalten. off: keine Lobby; Gäste warten, bis jemand mit Konto die Konferenz eröffnet, und kommen dann ohne Rückfrage herein (Moderation kann die Lobby von Hand einschalten)"
         },
         "jvb": {
           "type": "object",
@@ -34,11 +67,28 @@
           "default": {},
           "description": "Videobridge (Medien aller Teilnehmer, öffentlich)",
           "properties": {
-            "udp_port": {"type": "integer", "minimum": 1024, "maximum": 65535, "default": 10000, "description": "UDP-Port für die Medien aller Teilnehmer (öffentlich). Außerhalb von TURN (Relay 20000–21999), LiveKit (7881/7882) und coturn (3478/5349)"},
+            "udp_port": {
+              "type": "integer",
+              "minimum": 1024,
+              "maximum": 65535,
+              "default": 10000,
+              "description": "UDP-Port für die Medien aller Teilnehmer (öffentlich). Außerhalb von TURN (Relay 20000–21999), LiveKit (7881/7882) und coturn (3478/5349)"
+            },
             "advertise_ips": {
               "type": "array",
               "uniqueItems": true,
-              "items": {"type": "string", "anyOf": [{"format": "ipv4"}, {"format": "ipv6"}], "pattern": "^[0-9A-Fa-f.:]+$"},
+              "items": {
+                "type": "string",
+                "anyOf": [
+                  {
+                    "format": "ipv4"
+                  },
+                  {
+                    "format": "ipv6"
+                  }
+                ],
+                "pattern": "^[0-9A-Fa-f.:]+$"
+              },
               "default": [],
               "description": "Öffentliche Adressen, die die Videobridge den Teilnehmern nennt, wenn der Server hinter NAT steht (Selfhosting mit Portweiterleitung von udp_port). Leer: server.ipv4/server.ipv6, sonst die Adressen der Schnittstellen"
             }
@@ -50,38 +100,105 @@
           "default": {},
           "description": "Telefoneinwahl (ADR 0026): Eine Nebenstelle der Telefonanlage des Kunden (peoplefone, pascom …) meldet sich ausgehend an; wer anruft, gibt die Konferenz-PIN ein und landet in der Konferenz. Kein öffentlicher SIP-Port. Konferenzen mit Telefonteilnehmern sind nicht Ende-zu-Ende-verschlüsselt",
           "properties": {
-            "enabled": {"type": "boolean", "default": false, "description": "Telefoneinwahl einschalten (braucht numbers und sip)"},
+            "enabled": {
+              "type": "boolean",
+              "default": false,
+              "description": "Telefoneinwahl einschalten (braucht numbers und sip)"
+            },
             "numbers": {
               "type": "array",
               "uniqueItems": true,
               "items": {
                 "type": "object",
                 "additionalProperties": false,
-                "required": ["number"],
+                "required": [
+                  "number"
+                ],
                 "properties": {
-                  "number": {"type": "string", "pattern": "^\\+[0-9][0-9 ()/-]{4,30}$", "description": "Rufnummer, unter der die Nebenstelle erreichbar ist (Durchwahl bzw. Rufgruppe der Telefonanlage), international, z. B. +49 30 1234567-77"},
-                  "country": {"type": "string", "pattern": "^[A-Z]{2}$", "default": "DE", "description": "Land (ISO 3166, zwei Buchstaben) für die Anzeige"},
-                  "toll_free": {"type": "boolean", "default": false, "description": "Gebührenfrei (nur Anzeige)"}
+                  "number": {
+                    "type": "string",
+                    "pattern": "^\\+[0-9][0-9 ()/-]{4,30}$",
+                    "description": "Rufnummer, unter der die Nebenstelle erreichbar ist (Durchwahl bzw. Rufgruppe der Telefonanlage), international, z. B. +49 30 1234567-77"
+                  },
+                  "country": {
+                    "type": "string",
+                    "pattern": "^[A-Z]{2}$",
+                    "default": "DE",
+                    "description": "Land (ISO 3166, zwei Buchstaben) für die Anzeige"
+                  },
+                  "toll_free": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Gebührenfrei (nur Anzeige)"
+                  }
                 }
               },
               "default": [],
               "description": "Einwahlnummern, die die Konferenz zusammen mit der PIN anzeigt"
             },
-            "language": {"enum": ["de", "en"], "default": "de", "description": "Sprache der Ansagen (PIN-Abfrage)"},
+            "language": {
+              "enum": [
+                "de",
+                "en"
+              ],
+              "default": "de",
+              "description": "Sprache der Ansagen (PIN-Abfrage)"
+            },
             "sip": {
               "type": "object",
               "additionalProperties": false,
               "description": "Zugang der Nebenstelle an der Telefonanlage (aus deren Verwaltung)",
-              "required": ["registrar", "username", "password"],
+              "required": [
+                "registrar",
+                "username",
+                "password"
+              ],
               "properties": {
-                "registrar": {"$ref": "#/$defs/meet_host_port", "description": "SIP-Server (Registrar) der Telefonanlage, z. B. sip.peoplefone.de bzw. kunde.pascom.cloud"},
-                "username": {"type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[A-Za-z0-9._+-]+$", "description": "Benutzername bzw. Nummer der Nebenstelle"},
-                "auth_username": {"type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[A-Za-z0-9._+@-]+$", "description": "Anmeldename, falls er vom Benutzernamen abweicht"},
-                "password": {"$ref": "#/$defs/secret_ref", "description": "Passwort der Nebenstelle (Verweis auf secrets.yaml)"},
-                "domain": {"type": "string", "pattern": "^[a-z0-9.-]+$", "description": "SIP-Domain, falls sie vom Registrar abweicht"},
-                "outbound_proxy": {"$ref": "#/$defs/meet_host_port", "description": "Ausgehender Proxy, falls die Telefonanlage einen verlangt"},
-                "transport": {"enum": ["udp", "tcp", "tls"], "default": "tls", "description": "tls (empfohlen; eingehende Anrufe kommen über dieselbe Verbindung), tcp oder udp"},
-                "srtp": {"type": "boolean", "default": false, "description": "Sprache verschlüsselt (SDES-SRTP), nur mit transport tls und wenn die Telefonanlage es kann"}
+                "registrar": {
+                  "$ref": "#/$defs/meet_host_port",
+                  "description": "SIP-Server (Registrar) der Telefonanlage, z. B. sip.peoplefone.de bzw. kunde.pascom.cloud"
+                },
+                "username": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64,
+                  "pattern": "^[A-Za-z0-9._+-]+$",
+                  "description": "Benutzername bzw. Nummer der Nebenstelle"
+                },
+                "auth_username": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64,
+                  "pattern": "^[A-Za-z0-9._+@-]+$",
+                  "description": "Anmeldename, falls er vom Benutzernamen abweicht"
+                },
+                "password": {
+                  "$ref": "#/$defs/secret_ref",
+                  "description": "Passwort der Nebenstelle (Verweis auf secrets.yaml)"
+                },
+                "domain": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9.-]+$",
+                  "description": "SIP-Domain, falls sie vom Registrar abweicht"
+                },
+                "outbound_proxy": {
+                  "$ref": "#/$defs/meet_host_port",
+                  "description": "Ausgehender Proxy, falls die Telefonanlage einen verlangt"
+                },
+                "transport": {
+                  "enum": [
+                    "udp",
+                    "tcp",
+                    "tls"
+                  ],
+                  "default": "tls",
+                  "description": "tls (empfohlen; eingehende Anrufe kommen über dieselbe Verbindung), tcp oder udp"
+                },
+                "srtp": {
+                  "type": "boolean",
+                  "default": false,
+                  "description": "Sprache verschlüsselt (SDES-SRTP), nur mit transport tls und wenn die Telefonanlage es kann"
+                }
               }
             },
             "rtp_ports": {
@@ -90,16 +207,58 @@
               "default": {},
               "description": "UDP-Ports für die Sprache zwischen Telefonanlage und Server (öffentlich, nur mit dialin)",
               "properties": {
-                "min": {"type": "integer", "minimum": 1024, "maximum": 65534, "default": 22000},
-                "max": {"type": "integer", "minimum": 1025, "maximum": 65535, "default": 22099}
+                "min": {
+                  "type": "integer",
+                  "minimum": 1024,
+                  "maximum": 65534,
+                  "default": 22000
+                },
+                "max": {
+                  "type": "integer",
+                  "minimum": 1025,
+                  "maximum": 65535,
+                  "default": 22099
+                }
               }
             }
           },
-          "if": {"properties": {"enabled": {"const": true}}, "required": ["enabled"]},
-          "then": {"properties": {"numbers": {"minItems": 1}}, "required": ["numbers", "sip"]}
+          "if": {
+            "properties": {
+              "enabled": {
+                "const": true
+              }
+            },
+            "required": [
+              "enabled"
+            ]
+          },
+          "then": {
+            "properties": {
+              "numbers": {
+                "minItems": 1
+              }
+            },
+            "required": [
+              "numbers",
+              "sip"
+            ]
+          }
         },
-        "brand": {"type": "string", "minLength": 1, "maxLength": 40, "default": "Videokonferenz", "description": "Name der Anwendung im Browser (Titel, Startseite)"},
-        "language": {"enum": ["de", "en"], "default": "de", "description": "Vorgabe der Sprache der Oberfläche"}
+        "brand": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "default": "Videokonferenz",
+          "description": "Name der Anwendung im Browser (Titel, Startseite)"
+        },
+        "language": {
+          "enum": [
+            "de",
+            "en"
+          ],
+          "default": "de",
+          "description": "Vorgabe der Sprache der Oberfläche"
+        }
       }
     }
   }

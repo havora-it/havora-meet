@@ -296,6 +296,14 @@ class Bosh:
         self.queue = []
         self.kept = []
         self.jid = None
+        # Gastgeber: Lobby des Raums (JID) und Raum, in den hereingelassen wird
+        self.lobby = None
+        self.main_room = None
+        self.admitted = []
+        # Gastgeber: Raum, dessen Lobby beobachtet wird (sie entsteht ggf. erst
+        # mit dem ersten Gast), und Zeit der letzten Nachfrage
+        self.watch_room = None
+        self.lobby_checked = 0
         self.conn = None
 
     def _conn(self):
@@ -398,10 +406,30 @@ class Bosh:
                     return s
             if time.time() >= end:
                 return None
+            if self.watch_room and not self.lobby and time.time() - self.lobby_checked > 3:
+                self.lobby_checked = time.time()
+                self.post(f"<iq xmlns='jabber:client' type='get' id='lobbycheck{secrets.token_hex(3)}' "
+                          f"to='{self.watch_room}'><query xmlns='http://jabber.org/protocol/disco#info'/></iq>")
             self.post()
 
     def handle(self, s):
-        """Anfragen beantworten (disco#info von Jicofo, Jingle-IQs, Pings)."""
+        """Anfragen beantworten (disco#info von Jicofo, Jingle-IQs, Pings); als Gastgeber Wartende hereinlassen."""
+        if self.lobby and s.tag.endswith("presence") and s.get("type") != "unavailable" \
+                and s.get("from", "").lower().startswith(self.lobby.lower() + "/"):
+            item = s.find(".//{http://jabber.org/protocol/muc#user}item")
+            real = item.get("jid") if item is not None else None
+            if real and real.split("/")[0] != self.jid.split("/")[0] and real not in self.admitted:
+                # wie Jitsi Meet (Lobby.approveAccess): Einladung über den Hauptraum
+                self.admitted.append(real)
+                self.post(f"<message xmlns='jabber:client' to='{self.main_room}'><x xmlns='http://jabber.org/protocol/muc#user'>"
+                          f"<invite to='{html.escape(real, quote=True)}'/></x></message>")
+            return
+        if s.tag.endswith("iq") and s.get("id", "").startswith("lobbycheck") and s.get("type") == "result":
+            for field in s.iter("{jabber:x:data}field"):
+                v = field.find("{jabber:x:data}value")
+                if field.get("var") == "muc#roominfo_lobbyroom" and v is not None and v.text:
+                    self.join_lobby(v.text)
+            return
         if not s.tag.endswith("iq") or s.get("type") not in ("get", "set"):
             return
         q = list(s)
@@ -417,6 +445,13 @@ class Bosh:
             self.post(f"<iq xmlns='jabber:client' type='result' to='{s.get('from')}' id='{s.get('id')}'/>")
             if name == "{urn:xmpp:jingle:1}jingle":
                 self.kept.append(s)  # session-initiate für den Aufrufer behalten
+
+    def join_lobby(self, lobby):
+        """Gastgeber: der Lobby beitreten (wie Jitsi Meet für Moderatoren); Wartende lässt handle herein."""
+        self.lobby, self.main_room = lobby, self.watch_room
+        nick = re.sub(r"[^A-Za-z0-9]", "", self.jid.split("@")[0])[:8]
+        self.post(f"<presence xmlns='jabber:client' to='{lobby}/{nick}'><x xmlns='http://jabber.org/protocol/muc'/></presence>")
+        print(f"OK Lobby {lobby}: Gastgeber sieht Wartende und lässt sie herein", flush=True)
 
     def close(self):
         body = (f"<body rid='{self.rid}' sid='{self.sid}' type='terminate' xmlns='{NS['b']}'>"
@@ -449,8 +484,56 @@ def join_room(bosh, room, nick):
     if p is None:
         fail(f"keine Antwort auf den Beitritt zu {room}")
     if p.get("type") == "error":
-        return None, ET.tostring(p).decode()[:400]
+        return None, ET.tostring(p).decode()
     return p, ""
+
+
+def lobby_of(bosh, room):
+    """JID der Lobby eines Raums aus disco#info (muc#roominfo_lobbyroom) oder None."""
+    res = bosh.iq("get", f"{room}@{MUC}", "<query xmlns='http://jabber.org/protocol/disco#info'/>", check=False)
+    if res is None:
+        return None
+    for field in res.iter("{jabber:x:data}field"):
+        if field.get("var") == "muc#roominfo_lobbyroom":
+            v = field.find("{jabber:x:data}value")
+            return v.text if v is not None and v.text else None
+    return None
+
+
+def watch_lobby(bosh, room):
+    """Gastgeber: Lobby des Raums beobachten (gleich bzw. sobald der erste Gast sie einschaltet)."""
+    bosh.watch_room = f"{room}@{MUC}"
+    lobby = lobby_of(bosh, room)
+    if lobby:
+        bosh.join_lobby(lobby)
+
+
+def join_or_wait(bosh, room, nick, seconds):
+    """Beitritt; bei Lobby dort warten und erneut versuchen, bis hereingelassen. Gibt (presence, gewartet) zurück."""
+    p, err = join_room(bosh, room, nick)
+    if p is not None:
+        return p, False
+    m = re.search(r"<(?:\w+:)?lobbyroom[^>]*>([^<]+)<", err) or re.search(r"lobbyroom[^>]*>([^<]+)<", err)
+    if not m:
+        fail(f"abgewiesen ohne Lobby: {err[:400]}")
+    lobby = m.group(1)
+    me = re.sub(r"[^A-Za-z0-9]", "", bosh.jid.split("@")[0])[:8]
+    bosh.send(f"<presence xmlns='jabber:client' to='{lobby}/{me}'><x xmlns='http://jabber.org/protocol/muc'/>"
+              f"<nick xmlns='http://jabber.org/protocol/nick'>{nick}</nick></presence>")
+    lp = bosh.wait_for(lambda s: s.tag.endswith("presence") and s.get("from", "").lower() == f"{lobby}/{me}".lower(),
+                       30, False)
+    if lp is None or lp.get("type") == "error":
+        fail(f"Lobby {lobby} nicht betreten: {ET.tostring(lp).decode()[:300] if lp is not None else 'keine Antwort'}")
+    ok(f"{nick} wartet in der Lobby {lobby}")
+    Path("/root/meet-e2e-lobby" if os.geteuid() == 0 else "meet-e2e-lobby").write_text(lobby)
+    end = time.time() + seconds
+    while time.time() < end:
+        # Freigabe: Einladung bzw. Mitgliedschaft; dann den Hauptraum erneut betreten
+        bosh.wait_for(lambda s: s.tag.endswith("message"), 5, False)
+        p, err = join_room(bosh, room, nick)
+        if p is not None:
+            return p, True
+    fail(f"{nick} nach {seconds} s nicht hereingelassen")
 
 
 def session_initiate(bosh, timeout=40):
@@ -618,7 +701,7 @@ def step_host(room, hold=0, expect_jigasi=False, ice_addr=None):
     ok(f"Jicofo legt Konferenz {room}@{MUC} an (ready=true)")
     p, err = join_room(b, room, "E2E-Gastgeber")
     if p is None:
-        fail(f"Beitritt abgewiesen: {err}")
+        fail(f"Beitritt abgewiesen: {err[:400]}")
     role = p.find(".//{http://jabber.org/protocol/muc#user}item")
     me = p.get("from")
     if role.get("affiliation") != "owner":
@@ -629,6 +712,7 @@ def step_host(room, hold=0, expect_jigasi=False, ice_addr=None):
             fail("Gastgeber mit JWT wird nicht owner (Moderation)")
         role = p.find(".//{http://jabber.org/protocol/muc#user}item")
     ok(f"Raum beigetreten, Rolle {role.get('affiliation')}/{role.get('role')} (Moderation)")
+    watch_lobby(b, room)
     # TURN-Zugangsdaten über XEP-0215 (Prosody mod_external_services)
     res = b.iq("get", "meet.jitsi", "<services xmlns='urn:xmpp:extdisco:2'/>", check=False)
     services = [s.attrib for s in res.iter("{urn:xmpp:extdisco:2}service")] if res is not None else []
@@ -683,8 +767,8 @@ def wait_for_jigasi(b, room, end):
     return None
 
 
-def step_guest(room):
-    """Gast ohne Konto, während der Gastgeber da ist: Beitritt über die Gast-Domain."""
+def step_guest(room, seconds=0):
+    """Gast ohne Konto über die Gast-Domain; mit Lobby: wartet dort (auch vor dem Gastgeber), bis er hereingelassen wird."""
     b = Bosh("guest.meet.jitsi", room=room)
     good, jid = b.login()
     if not good:
@@ -693,9 +777,9 @@ def step_guest(room):
     conf = res.find("{http://jitsi.org/protocol/focus}conference")
     if res.get("type") != "result" or conf is None or conf.get("ready") != "true":
         fail(f"Gast: Konferenz nicht bereit: {ET.tostring(res).decode()[:300]}")
-    p, err = join_room(b, room, "E2E-Gast")
-    if p is None:
-        fail(f"Gast abgewiesen: {err}")
+    p, waited = join_or_wait(b, room, "E2E-Gast", int(seconds) or 120)
+    if waited:
+        ok("Gast von der Moderation hereingelassen")
     role = p.find(".//{http://jabber.org/protocol/muc#user}item")
     jingle = session_initiate(b)
     _, _, cands = ice_of(jingle)
@@ -760,7 +844,7 @@ def main():
         "host": lambda: step_host(args[1], ice_addr=None if len(args) < 3 or args[2] == "-" else args[2],
                                   hold=int(args[3]) if len(args) > 3 else 0,
                                   expect_jigasi=len(args) > 4 and args[4] == "jigasi"),
-        "guest": lambda: step_guest(args[1]),
+        "guest": lambda: step_guest(args[1], args[2] if len(args) > 2 else 0),
         "turn": lambda: step_turn(args[1]),
         "pin": lambda: step_pin(args[1]),
     }

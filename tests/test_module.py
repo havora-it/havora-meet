@@ -34,6 +34,7 @@ DIALIN = {
 MEET = {
     "access": {"user_groups": ["havora-meet-users"]},
     "guests": {"enabled": True},
+    "lobby": "always",
     "jvb": {"udp_port": 10000, "advertise_ips": []},
     "dialin": {"enabled": False, "numbers": [], "language": "de", "rtp_ports": {"min": 22000, "max": 22099}},
     "brand": "Videokonferenz",
@@ -303,8 +304,25 @@ def test_web_env_and_config():
     assert envfile(render("web.env.j2", config))["PUBLIC_URL"] == "https://konferenz.muster.de"
 
 
+def test_lobby():
+    e = envfile(render("prosody.env.j2"))
+    assert e["XMPP_MODULES"] == "persistent_lobby" and e["XMPP_MUC_MODULES"] == "havora_lobby"
+    assert envfile(render("jicofo.env.j2"))["JICOFO_ENABLE_AUTH"] == "0"
+    off = configured(lobby="off")
+    e = envfile(render("prosody.env.j2", off))
+    assert "XMPP_MODULES" not in e and "XMPP_MUC_MODULES" not in e
+    assert envfile(render("jicofo.env.j2", off))["JICOFO_ENABLE_AUTH"] == "1"
+    q = render("havora-meet-prosody.container", quadlet=True)
+    assert "Volume=/usr/share/havora/modules/meet/prosody:/prosody-plugins-custom:ro" in q
+    lua = (MODULE / "prosody" / "mod_havora_lobby.lua").read_text()
+    assert '"muc-occupant-pre-join"' in lua and "create-persistent-lobby-room" in lua and "auth_token" in lua
+    v = schema_validator()
+    assert not list(v.iter_errors({"lobby": "off"})) and list(v.iter_errors({"lobby": "manchmal"}))
+    assert SCHEMA["properties"]["meet"]["properties"]["lobby"]["default"] == "always"
+
+
 def test_jicofo_jvb_env():
-    e = envfile(render("jicofo.env.j2"))
+    e = envfile(render("jicofo.env.j2", configured(lobby="off")))
     assert e["XMPP_SERVER"] == "169.254.1.3" and e["JICOFO_AUTH_TYPE"] == "jwt" and e["JICOFO_ENABLE_AUTH"] == "1"
     e = envfile(render("jvb.env.j2"))
     assert e["XMPP_SERVER"] == "127.0.0.1" and e["JVB_PORT"] == "10000" and e["JVB_DISABLE_STUN"] == "1"

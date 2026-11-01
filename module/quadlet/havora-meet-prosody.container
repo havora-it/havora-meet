@@ -20,7 +20,8 @@ Environment=S6_READ_ONLY_ROOT=1
 Tmpfs=/run:rw,exec,mode=1777
 Volume=%h/prosody:/var/lib/prosody
 Tmpfs=/config
-Tmpfs=/prosody-plugins-custom
+# Eigene Module (mod_havora_lobby) aus dem Paket
+Volume=/usr/share/havora/modules/meet/prosody:/prosody-plugins-custom:ro
 ReadOnly=true
 NoNewPrivileges=true
 DropCapability=all

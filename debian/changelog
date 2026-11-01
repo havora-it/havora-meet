@@ -11,7 +11,15 @@ havora-meet (0.1.0) unstable; urgency=medium
     Standardbibliothek, Image havora-meet/python) meldet sie per OIDC
     (Client meet, allowed_groups) bei Authelia an und stellt JWT für
     Prosody aus (config.tokenAuthUrl); Gäste treten über die Gast-Domain
-    ohne Konto bei, sobald jemand mit Konto da ist.
+    ohne Konto bei.
+  * Dauerhafte Lobby als Vorgabe (meet.lobby: always): Gäste und
+    Telefonteilnehmer warten auch vor dem Gastgeber in der Lobby, der
+    Gastgeber (JWT, owner) lässt sie herein; persistent_lobby plus eigenes
+    Prosody-Modul mod_havora_lobby. meet.lobby: off: Warten auf den
+    Gastgeber.
+  * Apps: Anmeldung aus Android/iOS und jitsi-meet-electron über den
+    Browser des Systems, Rückkehr per org.jitsi.meet:// bzw. jitsi-meet://
+    mit JWT.
   * TURN von havora-turn über Prosody (mod_external_services, XEP-0215):
     zeitlich begrenzte Zugangsdaten aus turn_secret, UDP/TCP 3478 und TLS
     über 443 bzw. 5349; STUN für P2P ebenfalls über coturn.

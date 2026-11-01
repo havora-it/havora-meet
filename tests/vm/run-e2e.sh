@@ -142,6 +142,14 @@ dialin_round() {
 		timeout 60 sh -c 'until test -f /root/meet-e2e-ready; do sleep 1; done'
 		echo OK Gastgeber im Raum $room" || return 1
 }
+# Gast ohne Konto vor dem Gastgeber (Hintergrund): wartet in der Lobby
+guest_early() {
+	sut "rm -f /root/meet-e2e-lobby /root/meet-guest.log; ip netns exec extern env MEET_ADDR=192.0.2.1 E2E_DOMAIN=$domain python3 /root/meet-e2e.py guest $1 240 >/root/meet-guest.log 2>&1 &
+		timeout 90 sh -c 'until test -f /root/meet-e2e-lobby; do sleep 1; done'; cat /root/meet-guest.log"
+}
+guest_result() {
+	sut "timeout 240 sh -c 'while pgrep -f \"meet-e2e.py guest\" >/dev/null; do sleep 2; done'; cat /root/meet-guest.log; ! grep -q '^FEHLER' /root/meet-guest.log && grep -q 'hereingelassen' /root/meet-guest.log"
+}
 host_result() {
 	sut "timeout 200 sh -c 'while pgrep -f \"meet-e2e.py host\" >/dev/null; do sleep 2; done'; cat /root/meet-host.log; ! grep -q '^FEHLER' /root/meet-host.log && grep -q 'Telefonteilnehmer im Raum' /root/meet-host.log && grep -q 'ICE-Prüfung' /root/meet-host.log"
 }
@@ -277,14 +285,15 @@ check "Android-App: Anmeldung im Browser, Rückkehr per org.jitsi.meet://…?jwt
 check "Desktop-App (Electron): Rückkehr per jitsi-meet://…?jwt=" ext sso-app e2e-anna teamrunde electron
 check "Endpunkte der Apps: config.js, external_api.js, XMPP über WebSocket" ext app-endpoints
 check "Ohne JWT bzw. mit falscher Signatur keine Anmeldung" ext no-token teamrunde
-check "Gast vor dem Gastgeber: Jicofo legt keine Konferenz an" ext guest-before teamrunde
 
 echo "== Konferenz, Gast, Videobridge, TURN, Telefoneinwahl"
+check "Gast ohne Konto kommt vor dem Gastgeber: wartet in der Lobby (Raum noch leer)" guest_early teamrunde
 check "PIN der Konferenz teamrunde (meet-api), Nummern, PIN → Raum nur intern" sut "env MEET_ADDR=192.0.2.1 E2E_DOMAIN=$domain python3 /root/meet-e2e.py pin teamrunde"
 check "Gastgeber (JWT) von außen: Konferenz anlegen, beitreten, Moderation" dialin_round teamrunde "ip netns exec extern env MEET_ADDR=192.0.2.1 E2E_DOMAIN=$domain" 192.0.2.1
-check "Gast ohne Konto tritt von außen bei (Gast-Domain)" ext guest teamrunde
+check "Gast aus der Lobby vom Gastgeber hereingelassen, in der Konferenz" guest_result
+check "Zweiter Gast (Gastgeber schon da): Lobby, hereingelassen" ext guest teamrunde 90
 check "Anruf über die Test-Telefonanlage mit PIN" call_pin
-check "Gastgeber: Telefonteilnehmer (Jigasi) im Raum, Videobridge 192.0.2.1:10000 antwortet auf ICE, TURN über XEP-0215" host_result
+check "Gastgeber: Videobridge 192.0.2.1:10000 antwortet auf ICE, Telefonteilnehmer (Jigasi) aus der Lobby im Raum" host_result
 check "TURN-Zugang aus XEP-0215 bei coturn (Allocate UDP/TCP 3478, TLS 443)" ext turn 192.0.2.1
 check "Asterisk-Log: PIN geprüft, an Jigasi weitergereicht" sut "journalctl -q -t asterisk --since '-10min' | grep -q 'PIN passt zu teamrunde@muc.meet.jitsi' && journalctl -q -t asterisk --since '-10min' | grep -q 'PJSIP/jigasi'"
 check "Jigasi-Log: Raum aus X-Room-Name, Konferenz beigetreten" sut "journalctl -q -t jigasi --since '-10min' | grep -q 'Joined room: teamrunde@muc.meet.jitsi'"
@@ -311,8 +320,9 @@ check "Status nach Neustart ohne WARN/CRIT" status_green
 check "apply -n nach Neustart leer" sut "havora apply -n | grep -qx 'Keine Änderungen.'"
 check "Nach Neustart: SSO für e2e-anna" ext sso e2e-anna nachneustart
 check "Nach Neustart: PIN" sut "env MEET_ADDR=192.0.2.1 E2E_DOMAIN=$domain python3 /root/meet-e2e.py pin nachneustart"
+check "Nach Neustart: Gast vor dem Gastgeber in der Lobby" guest_early nachneustart
 check "Nach Neustart: Gastgeber von außen" dialin_round nachneustart "ip netns exec extern env MEET_ADDR=192.0.2.1 E2E_DOMAIN=$domain" 192.0.2.1
-check "Nach Neustart: Gast" ext guest nachneustart
+check "Nach Neustart: Gast hereingelassen" guest_result
 check "Nach Neustart: Anruf mit PIN" call_pin
 check "Nach Neustart: Telefonteilnehmer, ICE, TURN" host_result
 check "Speicher nach Neustart" memory "nach Neustart"
