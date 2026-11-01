@@ -543,12 +543,13 @@ def test_status_dialin(st, tmp_path, monkeypatch):
     answers = {"pjsip show registrations": REGS_OK, "pjsip show contacts": CONTACTS_OK,
                "core show channels concise": ""}
     monkeypatch.setattr(st, "asterisk", lambda cmd: answers[cmd])
-    assert st.dialin() == (0, "Nebenstelle 4977@sip.example.net angemeldet über TLS (verschlüsselt, Zertifikat geprüft), "
-                              "SRTP optional, Jigasi bereit")
+    assert st.dialin() == (0, "angemeldet (TLS), 0 Gespräch(e), davon 0 verschlüsselt",
+                           "calls=0|calls_encrypted=0|tls=1|srtp_required=0")
     answers["core show channels concise"] = ("PJSIP/pbx-00000001!ivr!s!12!Up!Dial!PJSIP/jigasi!!!3!30!x!y\n"
                                              "PJSIP/jigasi-00000002!jigasi-room!s!1!Up!AppDial!(Outgoing Line)!!!3!29!y!x\n")
     answers["core show channel PJSIP/pbx-00000001"] = "Variables:\nHAVORA_SRTP=1\n"
-    assert st.dialin()[1].endswith("; 1 Gespräch(e), davon 1 mit verschlüsselter Sprache (SRTP)")
+    assert st.dialin()[1:] == ("angemeldet (TLS), 1 Gespräch(e), davon 1 verschlüsselt",
+                               "calls=1|calls_encrypted=1|tls=1|srtp_required=0")
     answers["pjsip show registrations"] = REGS_OK.replace("Registered        (exp. 234s)", "Rejected")
     state, text = st.dialin()
     assert state == 2 and "nicht angemeldet (Rejected)" in text

@@ -107,6 +107,23 @@ memory() {
 	sut "for c in prosody jicofo jvb web api jigasi sip; do echo MESSUNG Speicher \$c $1: \$((\$(systemctl --user -M hv-meet@ show -P MemoryCurrent havora-meet-\$c.service 2>/dev/null || echo 0) / 1048576)) MiB; done
 		echo MESSUNG Speicher $1 gesamt: \$(LC_ALL=C free -m | awk '/^Mem:/ {print \$3 \" MiB belegt, \" \$7 \" MiB verfügbar von \" \$2}')"
 }
+# Messung erster Start: je Unit Start (systemd) → Pull fertig → create →
+# start → READY, aus podman events (Uhrzeit) und den Zeitstempeln der Unit
+startup_timing() {
+	sut "cd /; u=\$(id -u hv-meet)
+		runuser -u hv-meet -- env XDG_RUNTIME_DIR=/run/user/\$u podman events --since 3h --until 1s \
+			--filter type=image --filter type=container --format '{{.Time}} {{.Type}} {{.Status}} {{.Name}}' 2>/dev/null |
+			grep -E ' (pull|create|init|start) ' | sed 's/^/       ereignis /' | head -80
+		for c in prosody jicofo jvb web api jigasi sip; do
+			unit=havora-meet-\$c.service
+			echo MESSUNG \$c Unit-Start \$(systemctl --user -M hv-meet@ show -P InactiveExitTimestamp \$unit) READY \$(systemctl --user -M hv-meet@ show -P ActiveEnterTimestamp \$unit)
+		done
+		runuser -u hv-meet -- env XDG_RUNTIME_DIR=/run/user/\$u podman system df 2>/dev/null | sed 's/^/       /'
+		g=\$(runuser -u hv-meet -- env XDG_RUNTIME_DIR=/run/user/\$u podman info --format '{{.Store.GraphRoot}}' 2>/dev/null)
+		echo MESSUNG Storage \$g: \$(du -sh \$g 2>/dev/null | cut -f1), Ebenen \$(ls \$g/overlay 2>/dev/null | wc -l)
+		runuser -u hv-meet -- env XDG_RUNTIME_DIR=/run/user/\$u podman info --format 'MESSUNG Treiber {{.Store.GraphDriverName}} {{.Store.GraphOptions}} idmap={{.Host.IDMappings}}' 2>/dev/null | cut -c1-300
+		true"
+}
 # Test-Telefonanlage (Asterisk aus dem Image havora-meet/asterisk, rootful)
 # im Namespace extern: Registrar für die Nebenstelle 4977
 pbx_start() {
@@ -297,6 +314,7 @@ check "havora apply -n: Quadlets, Firewall, Route, OIDC-Client" sut "havora appl
 sut "cat /tmp/plan.txt" >"$out-plan.txt" 2>&1
 check "havora apply" sut_long "havora apply"
 check "Container der Videokonferenz nach dem ersten apply aktiv" sut "timeout 900 sh -c 'while :; do n=0; for c in prosody jicofo jvb web api jigasi sip; do systemctl --user -M hv-meet@ is-active -q havora-meet-\$c.service || n=1; done; [ \$n = 0 ] && exit 0; sleep 5; done'"
+startup_timing >"$out-start.txt" 2>&1; cat "$out-start.txt"
 check "Idempotenz: apply -n leer" sut "havora apply -n | grep -qx 'Keine Änderungen.'"
 check "Prosody, Jicofo, Videobridge, Web, meet-api, Jigasi, Asterisk healthy" healthy meet "prosody jicofo jvb web api jigasi sip"
 check "coturn healthy" healthy turn coturn
@@ -316,7 +334,7 @@ check "Prosody: Dienstkonten focus, jvb, jigasi" sut "ls /srv/hv/meet/prosody/da
 check "Status ohne WARN/CRIT (Videokonferenz, Videobridge, Telefoneinwahl)" status_green
 sut "havora status" >"$out-status.txt" 2>&1
 sed 's/^/       /' "$out-status.txt" | grep -i -E 'video|telefon|turn|meet'
-check "Status: Anmeldung über TLS mit Zertifikatsprüfung, SRTP optional" sh -c "grep -q 'angemeldet über TLS (verschlüsselt, Zertifikat geprüft), SRTP optional' '$out-status.txt'"
+check "Status: Telefoneinwahl angemeldet (TLS); --json mit Metriken tls=1, srtp_required=0" sh -c "grep -q 'angemeldet (TLS), 0 Gespräch(e), davon 0 verschlüsselt' '$out-status.txt' && ssh $ssh_opts root@$ip 'havora status --json' | python3 -c 'import json,sys; c={x[\"id\"]: x for x in json.load(sys.stdin)[\"checks\"]}[\"module:meet/Telefoneinwahl\"]; print(c); m=c[\"metrics\"]; assert m[\"tls\"][\"value\"]==1 and m[\"srtp_required\"][\"value\"]==0'"
 check "Speicher nach dem Start" memory "nach Start"
 
 echo "== Anmeldung (SSO über Authelia → meet-api → JWT)"
@@ -340,7 +358,7 @@ check "Gastgeber (JWT) von außen: Konferenz anlegen, beitreten, Moderation" dia
 check "Gast aus der Lobby vom Gastgeber hereingelassen, in der Konferenz" guest_result
 check "Zweiter Gast (Gastgeber schon da): Lobby, hereingelassen" ext guest teamrunde 90
 check "Anruf über die Test-Telefonanlage mit PIN" call_pin
-check "Status während des Anrufs: Sprache per SRTP verschlüsselt" sut "timeout 90 sh -c 'until havora status 2>/dev/null | grep -q \"davon 1 mit verschlüsselter Sprache\"; do sleep 3; done'; havora status 2>/dev/null | grep 'Gespräch'; journalctl -q -t asterisk --since '-5min' | grep -q 'Signalisierung verschlüsselt ja' && journalctl -q -t asterisk --since '-5min' | grep -q 'Sprache verschlüsselt (SRTP) ja'"
+check "Status während des Anrufs: Sprache per SRTP verschlüsselt" sut "timeout 90 sh -c 'until havora status 2>/dev/null | grep -q \"davon 1 verschlüsselt\"; do sleep 3; done'; havora status 2>/dev/null | grep 'Gespräch'; journalctl -q -t asterisk --since '-5min' | grep -q 'Signalisierung verschlüsselt ja' && journalctl -q -t asterisk --since '-5min' | grep -q 'Sprache verschlüsselt (SRTP) ja'"
 check "Gastgeber: Videobridge 192.0.2.1:10000 antwortet auf ICE, Telefonteilnehmer (Jigasi) aus der Lobby im Raum" host_result
 check "TURN-Zugang aus XEP-0215 bei coturn (Allocate UDP/TCP 3478, TLS 443)" ext turn 192.0.2.1
 check "Asterisk-Log: PIN geprüft, an Jigasi weitergereicht" sut "journalctl -q -t asterisk --since '-10min' | grep -q 'PIN passt zu teamrunde@muc.meet.jitsi' && journalctl -q -t asterisk --since '-10min' | grep -q 'PJSIP/jigasi'"

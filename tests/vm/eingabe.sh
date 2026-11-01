@@ -18,10 +18,10 @@ here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-image=localhost/havora-debbuild:trixie
+image=localhost/havora-debbuild:trixie-py
 
 if ! podman image exists "$image"; then
-	printf 'FROM docker.io/library/debian:trixie\nRUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -qq -y --no-install-recommends build-essential debhelper fakeroot dh-python python3 >/dev/null\n' |
+	printf 'FROM docker.io/library/debian:trixie\nRUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -qq -y --no-install-recommends build-essential debhelper fakeroot dh-python python3 python3-jinja2 python3-jsonschema python3-yaml >/dev/null\n' |
 		podman build -q -t "$image" -f - "$work" >/dev/null
 fi
 
@@ -29,7 +29,11 @@ build() {
 	mkdir -p "$work/deb-$1"
 	podman run --rm -v "$2:/src:ro,Z" -v "$work/deb-$1:/out:Z" "$image" sh -c '
 		set -e
-		cp -a /src /b && cd /b && dpkg-buildpackage -us -uc -b >/tmp/bau.log 2>&1 || { tail -20 /tmp/bau.log; exit 1; }
+		cp -a /src /b && cd /b
+		# Weitere Build-Abhängigkeiten eines Repos nachinstallieren
+		fehlt=$(dpkg-checkbuilddeps 2>&1 | sed -n "s/.*unmet build dependencies: //p")
+		if [ -n "$fehlt" ]; then apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get satisfy -qq -y "$fehlt" >/dev/null; fi
+		dpkg-buildpackage -us -uc -b >/tmp/bau.log 2>&1 || { tail -20 /tmp/bau.log; exit 1; }
 		cp ../*.deb /out/'
 	cp "$work/deb-$1"/*.deb "$out/"
 }
