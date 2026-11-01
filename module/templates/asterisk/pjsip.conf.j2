@@ -1,5 +1,8 @@
-{#- Asterisk (havora-meet-sip): Nebenstelle an der Telefonanlage des
-    Kunden und lokales Konto für Jigasi. Enthält Passwörter (0600). -#}
+{#- Asterisk (havora-meet-sip) als reiner SIP-Client: eine ausgehende
+    Registrierung als Nebenstelle an der Telefonanlage des Kunden und ein
+    lokales Konto für Jigasi. Keine Telefonanlage: keine Trunks, keine
+    Registrierung von Telefonen, nichts wird nach außen vermittelt.
+    Enthält Passwörter (0600). -#}
 {%- set d = config.meet.dialin -%}
 {%- set s = d.sip -%}
 {%- set tls = s.transport == 'tls' -%}
@@ -8,22 +11,28 @@
 {%- set ips = config.meet.jvb.advertise_ips or ([config.server.ipv4] if config.server.ipv4 is defined else []) -%}
 {%- set v4 = ips | select('ipv4') | list -%}
 ; Von havora verwaltet (Modul meet) – nicht von Hand ändern.
-; Nebenstelle {{ s.username }} an {{ registrar }} ({{ s.transport }}): Asterisk
-; meldet sich ausgehend an, eingehende Anrufe kommen über dieselbe Verbindung
-; bzw. denselben UDP-Weg zurück. Kein öffentlicher SIP-Port.
+; SIP-Client mit Ansage, keine Telefonanlage: Nebenstelle {{ s.username }} an
+; {{ registrar }} ({{ s.transport }}). Asterisk meldet sich ausgehend an,
+; eingehende Anrufe kommen über dieselbe Verbindung bzw. denselben UDP-Weg
+; zurück. Kein öffentlicher SIP-Port (Firewall), Jigasi nur über 127.0.0.1.
 
 [global]
 type=global
 user_agent=Havora Workspace
-endpoint_identifier_order=username,ip
+; Anrufe der Telefonanlage erkennt Asterisk am Parameter line der eigenen
+; Registrierung, Jigasi an seinem Namen (nur von 127.0.0.1, mit Passwort).
+; Kein Zuordnen nach Adresse, keine anonymen Anrufe
+endpoint_identifier_order=line,username
 
 [transport-pbx]
 type=transport
 protocol={{ s.transport }}
 bind=0.0.0.0:{{ 5063 if tls else 5062 }}
 {%- if tls %}
+; Zertifikat der Telefonanlage prüfen (System-CAs des Hosts, Name)
 method=tlsv1_2
 verify_server=yes
+verify_client=no
 ca_list_file=/etc/ssl/certs/ca-certificates.crt
 {%- endif %}
 {%- if v4 %}
@@ -66,6 +75,8 @@ type=aor
 contact=sip:{{ registrar }}{{ ';transport=' ~ s.transport if s.transport != 'udp' else '' }}
 ; OPTIONS hält den Weg durch NAT und Firewall offen
 qualify_frequency=25
+; Niemand registriert sich hier (nur die eigene Registrierung nach außen)
+max_contacts=0
 
 [pbx]
 type=endpoint
@@ -86,9 +97,14 @@ force_rport=yes
 rewrite_contact=yes
 dtmf_mode=auto
 language={{ d.language }}
-{%- if s.srtp and tls %}
+{%- if tls %}
+; Sprache: SDES-SRTP ({{ d.srtp }}){% if d.srtp == 'optional' %}, unverschlüsselt, wenn die Telefonanlage
+; kein SRTP kann{% endif %}
 media_encryption=sdes
-media_encryption_optimistic=no
+media_encryption_optimistic={{ 'yes' if d.srtp == 'optional' else 'no' }}
+{%- else %}
+; Ohne TLS kein SRTP (die Schlüssel stünden im Klartext in der Signalisierung)
+media_encryption=no
 {%- endif %}
 
 ; Jigasi meldet sich lokal an (127.0.0.1)

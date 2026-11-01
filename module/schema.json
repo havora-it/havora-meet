@@ -192,14 +192,17 @@
                     "tls"
                   ],
                   "default": "tls",
-                  "description": "tls (empfohlen; eingehende Anrufe kommen über dieselbe Verbindung), tcp oder udp"
-                },
-                "srtp": {
-                  "type": "boolean",
-                  "default": false,
-                  "description": "Sprache verschlüsselt (SDES-SRTP), nur mit transport tls und wenn die Telefonanlage es kann"
+                  "description": "tls (Standard, empfohlen): Signalisierung verschlüsselt, Zertifikat der Telefonanlage wird geprüft (System-CAs, Name des Registrars bzw. von domain); eingehende Anrufe kommen über dieselbe Verbindung. tcp bzw. udp nur, wenn die Telefonanlage kein TLS kann (dann auch kein SRTP)"
                 }
               }
+            },
+            "srtp": {
+              "enum": [
+                "optional",
+                "required"
+              ],
+              "default": "optional",
+              "description": "Sprache zur Telefonanlage verschlüsselt (SDES-SRTP, nur mit transport tls). optional: SRTP anbieten und nutzen, wenn die Telefonanlage es kann, sonst unverschlüsselt (peoplefone kann es vermutlich nicht); required: nur verschlüsselte Gespräche, andere werden abgelehnt. havora status zeigt, ob Anmeldung und laufende Gespräche verschlüsselt sind"
             },
             "rtp_ports": {
               "type": "object",
@@ -242,7 +245,32 @@
               "numbers",
               "sip"
             ]
-          }
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "srtp": {
+                    "const": "required"
+                  }
+                },
+                "required": [
+                  "srtp"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "sip": {
+                    "properties": {
+                      "transport": {
+                        "const": "tls"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          ]
         },
         "brand": {
           "type": "string",

@@ -1,7 +1,12 @@
 ; Von havora verwaltet (Modul meet) – nicht von Hand ändern.
-; Telefoneinwahl: Anruf annehmen, Konferenz-PIN abfragen (höchstens drei
-; Versuche), Raum bei meet-api nachschlagen (nur 127.0.0.1:8099) und an
-; Jigasi weiterreichen (Kopfzeile X-Room-Name). Nichts geht nach außen.
+; SIP-Client mit Ansage, keine Telefonanlage. Einziger Ablauf: Anruf der
+; Telefonanlage annehmen, Konferenz-PIN abfragen (höchstens drei Versuche),
+; Raum bei meet-api nachschlagen (nur 127.0.0.1:8099) und an Jigasi
+; weiterreichen (Kopfzeile X-Room-Name). Nichts geht nach außen.
+;
+; Ansagen: aus dem Image (havora/<name>, espeak-ng); eigene Dateien unter
+; /srv/hv/meet/ansagen/<sprache>/<name>.wav (WAV, 8 kHz, 16 Bit, mono) gehen
+; vor: enter-pin, invalid-pin, connecting, unavailable, goodbye.
 
 [general]
 static=yes
@@ -16,28 +21,42 @@ exten => _[0-9a-zA-Z+*#].,1,Goto(ivr,s,1)
 exten => s,1,Goto(ivr,s,1)
 
 [ivr]
-exten => s,1,NoOp(Telefoneinwahl von ${CALLERID(num)})
- same => n,Set(CHANNEL(language)={{ config.meet.dialin.language }})
+exten => s,1,Set(CHANNEL(language)={{ config.meet.dialin.language }})
+ same => n,Set(HAVORA_TLS=${CHANNEL(pjsip,secure)})
+ same => n,NoOp(Telefoneinwahl von ${CALLERID(num)}: Signalisierung verschlüsselt ${IF($["${HAVORA_TLS}" = "1"]?ja:nein)})
  same => n,Answer()
+ same => n,Set(__HAVORA_SRTP=${CHANNEL(rtp,secure)})
+ same => n,NoOp(Sprache verschlüsselt (SRTP) ${IF($["${HAVORA_SRTP}" = "1"]?ja:nein)})
  same => n,Wait(1)
  same => n,Set(TRIES=0)
  same => n(ask),Set(TRIES=$[${TRIES} + 1])
- same => n,Read(PIN,havora/enter-pin,12,,1,15)
+ same => n,Gosub(ansage,s,1(enter-pin))
+ same => n,Read(PIN,${ANSAGE},12,,1,15)
  same => n,Set(PIN=${FILTER(0123456789,${PIN})})
  same => n,GotoIf($["${PIN}" = ""]?invalid)
  same => n,Set(CURLOPT(httptimeout)=5)
  same => n,Set(ROOM=${CURL(${API}/room?id=${PIN})})
  same => n,GotoIf($["${ROOM}" = ""]?invalid)
  same => n,NoOp(PIN passt zu ${ROOM})
- same => n,Playback(havora/connecting)
+ same => n,Gosub(ansage,s,1(connecting))
+ same => n,Playback(${ANSAGE})
  same => n,Dial(PJSIP/jigasi,30,b(jigasi-room^s^1(${ROOM})))
- same => n,Playback(havora/unavailable)
+ same => n,Gosub(ansage,s,1(unavailable))
+ same => n,Playback(${ANSAGE})
  same => n,Hangup()
  same => n(invalid),NoOp(PIN ungültig (Versuch ${TRIES}))
- same => n,Playback(havora/invalid-pin)
+ same => n,Gosub(ansage,s,1(invalid-pin))
+ same => n,Playback(${ANSAGE})
  same => n,GotoIf($[${TRIES} < 3]?ask)
- same => n,Playback(havora/goodbye)
+ same => n,Gosub(ansage,s,1(goodbye))
+ same => n,Playback(${ANSAGE})
  same => n,Hangup()
+
+; Ansage ARG1: eigene Datei, falls vorhanden, sonst die aus dem Image
+[ansage]
+exten => s,1,Set(ANSAGE=eigene/${CHANNEL(language)}/${ARG1})
+ same => n,ExecIf($[${STAT(e,/var/lib/asterisk/sounds/${ANSAGE}.wav)} = 0]?Set(ANSAGE=havora/${ARG1}))
+ same => n,Return()
 
 ; Vor dem Wählen auf dem Kanal zu Jigasi: Raum in die Kopfzeile
 [jigasi-room]

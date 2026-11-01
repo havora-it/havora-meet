@@ -119,9 +119,22 @@ def asterisk(command):
     return out.stdout
 
 
+def calls():
+    """Laufende Gespräche von der Telefonanlage: (Anzahl, davon mit SRTP)."""
+    out = asterisk("core show channels concise")
+    names = [line.split("!")[0] for line in out.splitlines() if line.startswith("PJSIP/pbx-")]
+    secure = 0
+    for name in names:
+        if "HAVORA_SRTP=1" in asterisk(f"core show channel {name}"):
+            secure += 1
+    return len(names), secure
+
+
 def dialin():
     s = settings()
     target = f"{s.get('SIP_USER')}@{s.get('SIP_REGISTRAR')}"
+    transport = s.get("SIP_TRANSPORT", "?")
+    how = f"über {transport.upper()}" + (" (verschlüsselt, Zertifikat geprüft)" if transport == "tls" else " (unverschlüsselt)")
     regs = asterisk("pjsip show registrations")
     line = next((x for x in regs.splitlines() if x.strip().startswith("pbx/")), "")
     if "Registered" not in line:
@@ -130,10 +143,15 @@ def dialin():
     contacts = asterisk("pjsip show contacts")
     jigasi = next((x for x in contacts.splitlines() if "jigasi/" in x and "Contact:" in x), "")
     if not jigasi:
-        return 2, f"Nebenstelle {target} angemeldet, Jigasi aber nicht bei Asterisk"
+        return 2, f"Nebenstelle {target} angemeldet {how}, Jigasi aber nicht bei Asterisk"
     if "Avail" not in jigasi and "NonQual" not in jigasi:
-        return 1, f"Nebenstelle {target} angemeldet, Jigasi antwortet nicht ({jigasi.split()[-2] if len(jigasi.split()) > 1 else '?'})"
-    return 0, f"Nebenstelle {target} angemeldet, Jigasi bereit"
+        return 1, f"Nebenstelle {target} angemeldet {how}, Jigasi antwortet nicht"
+    srtp = s.get("SRTP", "optional")
+    text = f"Nebenstelle {target} angemeldet {how}, SRTP {srtp if transport == 'tls' else 'aus'}, Jigasi bereit"
+    n, secure = calls()
+    if n:
+        text += f"; {n} Gespräch(e), davon {secure} mit verschlüsselter Sprache (SRTP)"
+    return 0, text
 
 
 def check(name, fn):

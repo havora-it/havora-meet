@@ -28,7 +28,8 @@ DIALIN = {
     "numbers": [{"number": "+49 30 1234567-77", "country": "DE", "toll_free": False}],
     "language": "de",
     "sip": {"registrar": "sip.example.net", "username": "4977", "password": "secret:sip_password",
-            "transport": "tls", "srtp": False},
+            "transport": "tls"},
+    "srtp": "optional",
     "rtp_ports": {"min": 22000, "max": 22099},
 }
 MEET = {
@@ -44,6 +45,7 @@ CONFIG = {
     "customer": {"id": "muster", "name": "Muster & Söhne", "timezone": "Europe/Berlin"},
     "domain": {"primary": "muster.de", "hostnames": {}},
     "server": {"provider": "generic"},
+    "users": [{"username": "anna.muster"}, {"username": "bert"}],
     "access": {"wireguard": {"address": "10.77.0.1/24"}, "internal_networks": ["192.168.10.0/24"]},
     "proxy": {},
     "crowdsec": {},
@@ -193,6 +195,12 @@ def test_schema():
         bad = copy.deepcopy(DIALIN)
         bad["sip"]["registrar"] = registrar
         assert list(v.iter_errors({"dialin": bad})), registrar
+    req = copy.deepcopy(DIALIN)
+    req["srtp"] = "required"
+    assert not list(v.iter_errors({"dialin": req}))
+    req["sip"]["transport"] = "udp"
+    assert list(v.iter_errors({"dialin": req}))
+    assert list(v.iter_errors({"dialin": dict(DIALIN, srtp="ja")}))
     assert list(v.iter_errors({"jvb": {"udp_port": 80}}))
     assert list(v.iter_errors({"access": {"user_groups": []}}))
     assert list(v.iter_errors({"access": {"user_groups": ["a,b"]}}))
@@ -371,9 +379,12 @@ def test_pjsip_tls():
     assert reg["line"] == "yes" and reg["endpoint"] == "pbx" and "outbound_proxy" not in reg
     ep = next(x for x in s["pbx"] if x.get("type") == "endpoint")
     assert ep["context"] == "from-pbx" and ep["direct_media"] == "no" and ep["language"] == "de"
-    assert "media_encryption" not in ep
+    assert ep["media_encryption"] == "sdes"
     auth = s["pbx-auth"][0]
     assert auth["username"] == "4977" and auth["password"] == "geheim-sip_password"
+    assert s["global"][0]["endpoint_identifier_order"] == "line,username"
+    assert next(x for x in s["pbx"] if x.get("type") == "aor")["max_contacts"] == "0"
+    assert t["verify_client"] == "no" and t["ca_list_file"] == "/etc/ssl/certs/ca-certificates.crt"
     jig = next(x for x in s["jigasi"] if x.get("type") == "endpoint")
     assert jig["context"] == "from-jigasi" and jig["permit"] == "127.0.0.1/255.255.255.255"
     assert next(x for x in s["jigasi"] if x.get("type") == "auth")["password"] == "geheim-meet_sip_local"
@@ -390,10 +401,16 @@ def test_pjsip_variants():
     assert s["pbx-auth"][0]["username"] == "kunde4977"
     s = pjsip(configured(dialin={"sip": {"registrar": "192.0.2.7:5160", "transport": "udp"}}))
     assert next(x for x in s["pbx"] if x.get("type") == "registration")["client_uri"] == "sip:4977@192.0.2.7"
-    s = pjsip(configured(dialin={"sip": {"srtp": True}}))
-    assert next(x for x in s["pbx"] if x.get("type") == "endpoint")["media_encryption"] == "sdes"
-    assert "load => res_srtp.so" in render("asterisk/modules.conf.j2", configured(dialin={"sip": {"srtp": True}}))
-    assert "res_srtp" not in render("asterisk/modules.conf.j2", configured(dialin={}))
+    # SRTP: optional (Vorgabe) bzw. Pflicht, nur mit TLS
+    ep = lambda c: next(x for x in pjsip(c)["pbx"] if x.get("type") == "endpoint")
+    e = ep(configured(dialin={}))
+    assert e["media_encryption"] == "sdes" and e["media_encryption_optimistic"] == "yes"
+    e = ep(configured(dialin={"srtp": "required"}))
+    assert e["media_encryption"] == "sdes" and e["media_encryption_optimistic"] == "no"
+    e = ep(configured(dialin={"sip": {"transport": "udp"}}))
+    assert e["media_encryption"] == "no"
+    assert "load => res_srtp.so" in render("asterisk/modules.conf.j2", configured(dialin={}))
+    assert "res_srtp" not in render("asterisk/modules.conf.j2", configured(dialin={"sip": {"transport": "tcp"}}))
     # hinter NAT: öffentliche Adresse für Signalisierung und Sprache
     s = pjsip(configured(dialin={}, ipv4="203.0.113.10"))
     assert s["transport-pbx"][0]["external_media_address"] == "203.0.113.10"
@@ -402,7 +419,11 @@ def test_pjsip_variants():
 def test_dialplan():
     text = render("asterisk/extensions.conf.j2", configured(dialin={}))
     assert "API=http://127.0.0.1:8099" in text
-    assert "Read(PIN,havora/enter-pin,12,,1,15)" in text
+    assert "Read(PIN,${ANSAGE},12,,1,15)" in text and "Gosub(ansage,s,1(enter-pin))" in text
+    assert "STAT(e,/var/lib/asterisk/sounds/${ANSAGE}.wav)" in text
+    assert "HAVORA_SRTP=${CHANNEL(rtp,secure)}" in text and "CHANNEL(pjsip,secure)" in text
+    # nur der eine Ablauf: kein Wählen nach außen, nur zu Jigasi
+    assert re.findall(r"Dial\(([^,)]+)", text) == ["PJSIP/jigasi"]
     assert "PJSIP_HEADER(add,X-Room-Name)=${ARG1}" in text
     assert "Dial(PJSIP/jigasi,30,b(jigasi-room^s^1(${ROOM})))" in text
     assert "GotoIf($[${TRIES} < 3]?ask)" in text
@@ -414,6 +435,14 @@ def test_dialplan():
               "app_stack", "res_pjsip_header_funcs"):
         assert f"load => {m}.so" in modules
     assert "autoload = no" in modules
+    loaded = re.findall(r"^load => (\S+)\.so$", modules, re.M)
+    for m in ("app_exec", "func_env", "func_logic"):
+        assert m in loaded
+    # keine weiteren Kanaltreiber, kein AMI/ARI/HTTP, keine Konferenz/Voicemail
+    assert [m for m in loaded if m.startswith("chan_")] == ["chan_pjsip"]
+    for bad in ("res_ari", "res_http", "manager", "app_voicemail", "app_confbridge", "res_pjsip_endpoint_identifier_anonymous",
+                "res_pjsip_endpoint_identifier_ip"):
+        assert not [m for m in loaded if m.startswith(bad)], bad
     rtp = render("asterisk/rtp.conf.j2", configured(dialin={"rtp_ports": {"min": 24000, "max": 24099}}))
     assert "rtpstart=24000" in rtp and "rtpend=24099" in rtp
     assert "astdbdir => /var/spool/asterisk" in render("asterisk/asterisk.conf.j2", configured(dialin={}))
@@ -427,6 +456,9 @@ def test_jigasi_env():
     # lokaler Sprachbereich: weder öffentlich noch im Bereich von TURN oder Asterisk
     assert (int(e["JIGASI_PORT_MIN"]), int(e["JIGASI_PORT_MAX"])) == (22100, 22199)
     assert "SIP_PREFERRED_CLEAR_PORT=5070" in e["JIGASI_CONFIGURATION"]
+    # Jigasi spricht nur lokal (dann darf ALWAYS_TRUST_MODE aus dem Image bleiben)
+    assert e["XMPP_SERVER"] == "127.0.0.1" and e["JIGASI_SIP_TRANSPORT"] == "UDP"
+    assert "ALWAYS_TRUST" not in e.get("JIGASI_CONFIGURATION", "")
 
 
 # --- Firewall, Proxy, Status ------------------------------------------------
@@ -468,8 +500,12 @@ def test_status_env_and_groups():
     assert e == {"MEET_HOST": "meet.muster.de", "JVB_PORT": "10000", "DIALIN": "0"}
     e = envfile(render("status.env.j2", configured(dialin={})))
     assert e["DIALIN"] == "1" and e["SIP_USER"] == "4977" and e["SIP_REGISTRAR"] == "sip.example.net"
+    assert e["SIP_TRANSPORT"] == "tls" and e["SRTP"] == "optional"
     g = json.loads(render("groups.json.j2"))
-    assert g["groups"] == ["havora-meet-users"]
+    assert g["groups"] == ["havora-meet-users"] and g["members"] == ["anna.muster", "bert"]
+    c = configured()
+    del c["users"]
+    assert json.loads(render("groups.json.j2", c))["members"] == []
 
 
 def test_acquis():
@@ -504,9 +540,15 @@ CONTACTS_OK = """
 
 def test_status_dialin(st, tmp_path, monkeypatch):
     (tmp_path / "status.env").write_text(render("status.env.j2", configured(dialin={})))
-    answers = {"pjsip show registrations": REGS_OK, "pjsip show contacts": CONTACTS_OK}
+    answers = {"pjsip show registrations": REGS_OK, "pjsip show contacts": CONTACTS_OK,
+               "core show channels concise": ""}
     monkeypatch.setattr(st, "asterisk", lambda cmd: answers[cmd])
-    assert st.dialin() == (0, "Nebenstelle 4977@sip.example.net angemeldet, Jigasi bereit")
+    assert st.dialin() == (0, "Nebenstelle 4977@sip.example.net angemeldet über TLS (verschlüsselt, Zertifikat geprüft), "
+                              "SRTP optional, Jigasi bereit")
+    answers["core show channels concise"] = ("PJSIP/pbx-00000001!ivr!s!12!Up!Dial!PJSIP/jigasi!!!3!30!x!y\n"
+                                             "PJSIP/jigasi-00000002!jigasi-room!s!1!Up!AppDial!(Outgoing Line)!!!3!29!y!x\n")
+    answers["core show channel PJSIP/pbx-00000001"] = "Variables:\nHAVORA_SRTP=1\n"
+    assert st.dialin()[1].endswith("; 1 Gespräch(e), davon 1 mit verschlüsselter Sprache (SRTP)")
     answers["pjsip show registrations"] = REGS_OK.replace("Registered        (exp. 234s)", "Rejected")
     state, text = st.dialin()
     assert state == 2 and "nicht angemeldet (Rejected)" in text

@@ -1,6 +1,7 @@
 {%- set d = config.meet.dialin -%}
-# Asterisk (Telefoneinwahl, Edge-Dienst): Network=host, damit die Kette
-# input der Host-Firewall gilt. Meldet sich als Nebenstelle
+# Asterisk als reiner SIP-Client mit Ansage, keine Telefonanlage
+# (Telefoneinwahl, Edge-Dienst): Network=host, damit die Kette input der
+# Host-Firewall gilt. Meldet sich als Nebenstelle
 # {{ d.sip.username }} ausgehend bei {{ d.sip.registrar }} an ({{ d.sip.transport }}), fragt die
 # Konferenz-PIN ab und reicht an Jigasi weiter. Kein offener SIP-Port;
 # Sprache über UDP {{ d.rtp_ports.min }}–{{ d.rtp_ports.max }} (50-meet.nft).
@@ -16,6 +17,8 @@ Network=host
 # Dateien von hv-meet (pjsip.conf mit dem Passwort)
 UserNS=keep-id:uid=100,gid=101
 Volume=%h/asterisk:/etc/asterisk:ro
+# Eigene Ansagen (gehen denen aus dem Image vor), siehe extensions.conf
+Volume=%h/ansagen:/var/lib/asterisk/sounds/eigene:ro
 # Zertifikate des Hosts (TLS zur Telefonanlage); das Verzeichnis, damit
 # ein neues Bündel ohne Neustart gilt
 Volume=/etc/ssl/certs:/etc/ssl/certs:ro
@@ -43,7 +46,7 @@ HealthOnFailure=kill
 AutoUpdate=registry
 
 [Service]
-ExecStartPre=mkdir -p %h/asterisk %h/asterisk-db
+ExecStartPre=mkdir -p %h/asterisk %h/asterisk-db %h/ansagen
 Restart=on-failure
 RestartSec=10s
 TimeoutStartSec=300
