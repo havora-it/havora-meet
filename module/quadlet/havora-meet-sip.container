@@ -49,7 +49,8 @@ AutoUpdate=registry
 ExecStartPre=mkdir -p %h/asterisk %h/asterisk-db %h/ansagen
 Restart=on-failure
 RestartSec=10s
-TimeoutStartSec=300
+# Erster Start je Image-Version: Kopie wegen UserNS=keep-id (README)
+TimeoutStartSec=600
 MemoryHigh=96M
 MemoryMax=128M
 

@@ -39,8 +39,11 @@ AutoUpdate=registry
 [Service]
 Restart=on-failure
 RestartSec=10s
-# Erster Start zieht das Image (Jitsi: 0,4–1 GB)
-TimeoutStartSec=900
+# Erster Start je Image-Version: Podman 5.4 kopiert das Image wegen
+# UserNS=keep-id mit geänderten Eigentümern (keine idmapped Mounts im
+# rootless overlay), auf ZFS mit fsync je Datei; im E2E bis 15 min
+# (Videobridge). Danach Sekunden. Siehe README, Bekannte Probleme
+TimeoutStartSec=1800
 MemoryHigh=512M
 MemoryMax=640M
 
