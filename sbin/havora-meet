@@ -5,7 +5,9 @@
                             AD-Gruppen aus meet.access.user_groups anlegen,
                             falls sie fehlen (havora-meet-groups.service);
                             --wait: so lange auf den Samba-DC warten (erste
-                            Einrichtung: Samba startet bzw. provisioniert noch)
+                            Einrichtung: Samba startet bzw. provisioniert noch);
+                            Nutzer aus der Antwortdatei kommen in die erste
+                            Gruppe (nur hinzufügen, nie entfernen)
   havora-meet pin <raum>    Konferenz-PIN eines Raums anzeigen bzw. anlegen
                             (Telefoneinwahl), z. B. für Einladungen
 """
@@ -50,6 +52,35 @@ def groups(wait=0):
         created.append(name)
     print(f"Gruppen angelegt: {', '.join(created)}" if created else
           f"Gruppen vorhanden: {', '.join(cfg['groups'])}")
+    return add_members(cfg["groups"][0], cfg.get("members", []))
+
+
+def samba(*args):
+    return subprocess.run([SAMBA_EXEC, "samba-tool", *args], capture_output=True, text=True, timeout=120,
+                          stdin=subprocess.DEVNULL)
+
+
+def add_members(group, users):
+    """Nutzer aus der Antwortdatei in die Gruppe aufnehmen (wie havora-chat); nie entfernen."""
+    out = samba("group", "listmembers", group)
+    if out.returncode != 0:
+        print(f"FEHLER Mitglieder von {group}: {(out.stderr or out.stdout).strip()[:300]}", file=sys.stderr)
+        return 1
+    present = {line.strip().lower() for line in out.stdout.splitlines() if line.strip()}
+    added = []
+    for user in users:
+        if user.lower() in present:
+            continue
+        if samba("user", "show", user).returncode != 0:
+            # Konto (noch) nicht im AD: beim nächsten Lauf erneut
+            continue
+        add = samba("group", "addmembers", group, user)
+        if add.returncode != 0:
+            print(f"FEHLER {user} in {group}: {(add.stderr or add.stdout).strip()[:300]}", file=sys.stderr)
+            return 1
+        added.append(user)
+    if added:
+        print(f"In {group} aufgenommen: {', '.join(added)}")
     return 0
 
 
