@@ -421,6 +421,7 @@ class Bosh:
             if real and real.split("/")[0] != self.jid.split("/")[0] and real not in self.admitted:
                 # wie Jitsi Meet (Lobby.approveAccess): Einladung über den Hauptraum
                 self.admitted.append(real)
+                print(f"OK aus der Lobby hereingelassen: {real.split('@')[0][:8]}…@{real.split('@')[1].split('/')[0]}", flush=True)
                 self.post(f"<message xmlns='jabber:client' to='{self.main_room}'><x xmlns='http://jabber.org/protocol/muc#user'>"
                           f"<invite to='{html.escape(real, quote=True)}'/></x></message>")
             return
