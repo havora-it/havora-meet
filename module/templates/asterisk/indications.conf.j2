@@ -1,0 +1,20 @@
+; Von havora verwaltet (Modul meet) – nicht von Hand ändern.
+; Hörtöne (Freizeichen beim Weiterreichen an Jigasi)
+[general]
+country = {{ 'de' if config.meet.dialin.language == 'de' else 'us' }}
+
+[de]
+description = Germany
+ringcadence = 1000,4000
+dial = 425
+busy = 425/480,0/480
+ring = 425/1000,0/4000
+congestion = 425/240,0/240
+
+[us]
+description = United States / North America
+ringcadence = 2000,4000
+dial = 350+440
+busy = 480+620/500,0/500
+ring = 440+480/2000,0/4000
+congestion = 480+620/250,0/250

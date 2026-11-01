@@ -1,0 +1,2 @@
+module/* usr/share/havora/modules/meet
+sbin/havora-meet usr/sbin

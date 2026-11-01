@@ -1,0 +1,134 @@
+{#- Asterisk (havora-meet-sip) als reiner SIP-Client: eine ausgehende
+    Registrierung als Nebenstelle an der Telefonanlage des Kunden und ein
+    lokales Konto für Jigasi. Keine Telefonanlage: keine Trunks, keine
+    Registrierung von Telefonen, nichts wird nach außen vermittelt.
+    Enthält Passwörter (0600). -#}
+{%- set d = config.meet.dialin -%}
+{%- set s = d.sip -%}
+{%- set tls = s.transport == 'tls' -%}
+{%- set registrar = s.registrar -%}
+{%- set domain = s.domain | default(registrar.rsplit(':', 1)[0] if not registrar.startswith('[') else registrar.split(']')[0] ~ ']') -%}
+{%- set ips = config.meet.jvb.advertise_ips or ([config.server.ipv4] if config.server.ipv4 is defined else []) -%}
+{%- set v4 = ips | select('ipv4') | list -%}
+; Von havora verwaltet (Modul meet) – nicht von Hand ändern.
+; SIP-Client mit Ansage, keine Telefonanlage: Nebenstelle {{ s.username }} an
+; {{ registrar }} ({{ s.transport }}). Asterisk meldet sich ausgehend an,
+; eingehende Anrufe kommen über dieselbe Verbindung bzw. denselben UDP-Weg
+; zurück. Kein öffentlicher SIP-Port (Firewall), Jigasi nur über 127.0.0.1.
+
+[global]
+type=global
+user_agent=Havora Workspace
+; Anrufe der Telefonanlage erkennt Asterisk am Parameter line der eigenen
+; Registrierung, Jigasi an seinem Namen (nur von 127.0.0.1, mit Passwort).
+; Kein Zuordnen nach Adresse, keine anonymen Anrufe
+endpoint_identifier_order=line,username
+
+[transport-pbx]
+type=transport
+protocol={{ s.transport }}
+bind=0.0.0.0:{{ 5063 if tls else 5062 }}
+{%- if tls %}
+; Zertifikat der Telefonanlage prüfen (System-CAs des Hosts, Name)
+method=tlsv1_2
+verify_server=yes
+verify_client=no
+ca_list_file=/etc/ssl/certs/ca-certificates.crt
+{%- endif %}
+{%- if v4 %}
+; Hinter NAT: öffentliche Adresse für Signalisierung und Sprache
+external_media_address={{ v4[0] }}
+external_signaling_address={{ v4[0] }}
+{%- endif %}
+
+[transport-local]
+type=transport
+protocol=udp
+bind=127.0.0.1:5065
+
+[pbx-auth]
+type=auth
+auth_type=userpass
+username={{ s.auth_username | default(s.username) }}
+password={{ secret(s.password | replace('secret:', '', 1)) }}
+
+[pbx]
+type=registration
+transport=transport-pbx
+outbound_auth=pbx-auth
+server_uri=sip:{{ registrar }}{{ ';transport=' ~ s.transport if s.transport != 'udp' else '' }}
+client_uri=sip:{{ s.username }}@{{ domain }}
+contact_user={{ s.username }}
+{%- if s.outbound_proxy is defined %}
+outbound_proxy=sip:{{ s.outbound_proxy }}\;lr
+{%- endif %}
+expiration=300
+retry_interval=30
+forbidden_retry_interval=300
+fatal_retry_interval=300
+max_retries=1000000
+line=yes
+endpoint=pbx
+
+[pbx]
+type=aor
+contact=sip:{{ registrar }}{{ ';transport=' ~ s.transport if s.transport != 'udp' else '' }}
+; OPTIONS hält den Weg durch NAT und Firewall offen
+qualify_frequency=25
+; Niemand registriert sich hier (nur die eigene Registrierung nach außen)
+max_contacts=0
+
+[pbx]
+type=endpoint
+transport=transport-pbx
+context=from-pbx
+disallow=all
+allow=alaw,ulaw
+outbound_auth=pbx-auth
+aors=pbx
+from_user={{ s.username }}
+from_domain={{ domain }}
+{%- if s.outbound_proxy is defined %}
+outbound_proxy=sip:{{ s.outbound_proxy }}\;lr
+{%- endif %}
+direct_media=no
+rtp_symmetric=yes
+force_rport=yes
+rewrite_contact=yes
+dtmf_mode=auto
+language={{ d.language }}
+{%- if tls %}
+; Sprache: SDES-SRTP ({{ d.srtp }}){% if d.srtp == 'optional' %}, unverschlüsselt, wenn die Telefonanlage
+; kein SRTP kann{% endif %}
+media_encryption=sdes
+media_encryption_optimistic={{ 'yes' if d.srtp == 'optional' else 'no' }}
+{%- else %}
+; Ohne TLS kein SRTP (die Schlüssel stünden im Klartext in der Signalisierung)
+media_encryption=no
+{%- endif %}
+
+; Jigasi meldet sich lokal an (127.0.0.1)
+[jigasi]
+type=auth
+auth_type=userpass
+username=jigasi
+password={{ secret('meet_sip_local') }}
+
+[jigasi]
+type=aor
+max_contacts=1
+remove_existing=yes
+qualify_frequency=30
+
+[jigasi]
+type=endpoint
+transport=transport-local
+context=from-jigasi
+disallow=all
+allow=alaw,ulaw
+auth=jigasi
+aors=jigasi
+direct_media=no
+dtmf_mode=rfc4733
+deny=0.0.0.0/0.0.0.0
+permit=127.0.0.1/255.255.255.255

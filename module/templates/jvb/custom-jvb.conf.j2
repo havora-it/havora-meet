@@ -1,0 +1,7 @@
+# Von havora verwaltet (Modul meet) – nicht von Hand ändern.
+# Ergänzung zu jvb.conf des Images: Die Videobridge läuft mit Network=host,
+# ihre HTTP-Schnittstelle (Gesundheit) darum nur auf 127.0.0.1 und auf einem
+# eigenen Port statt 0.0.0.0:8080.
+videobridge.http-servers.private.host = "127.0.0.1"
+videobridge.http-servers.private.port = 8097
+videobridge.http-servers.public.port = -1

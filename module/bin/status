@@ -1,0 +1,179 @@
+#!/usr/bin/python3
+"""Dienste der Videokonferenz für havora status (module.yaml: status_checks).
+
+Videokonferenz: Weboberfläche (127.0.0.1:8095) und über havora-proxy
+  (https://meet.<domain>/ mit Zertifikatsprüfung), Prosody (BOSH),
+  meet-api (Anmeldung).
+Videobridge: Gesundheit (127.0.0.1:8097) und UDP-Port offen.
+Telefoneinwahl (nur mit meet.dialin): Nebenstelle bei der Telefonanlage
+  angemeldet (Asterisk: pjsip show registrations) und Jigasi lokal bei
+  Asterisk angemeldet (pjsip show contacts).
+
+Ausgabe im Format des Checkmk-Local-Checks ohne Präfix.
+"""
+import os
+import pwd
+import socket
+import ssl
+import subprocess
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+HOME = Path(os.environ.get("HAVORA_HOME", "/srv/hv/meet"))
+USER = "hv-meet"
+TIMEOUT = 5
+# Für Tests: andere Adressen bzw. Befehle
+PROXY_ADDR = os.environ.get("HAVORA_MEET_PROXY_ADDR", "127.0.0.1")
+PORTS = {"web": int(os.environ.get("HAVORA_MEET_WEB_PORT", "8095")),
+         "prosody": int(os.environ.get("HAVORA_MEET_PROSODY_PORT", "5280")),
+         "api": int(os.environ.get("HAVORA_MEET_API_PORT", "8096")),
+         "jvb": int(os.environ.get("HAVORA_MEET_JVB_PORT", "8097")),
+         "proxy": int(os.environ.get("HAVORA_MEET_PROXY_PORT", "443"))}
+ASTERISK = os.environ.get("HAVORA_MEET_ASTERISK")
+
+
+def settings():
+    values = {}
+    for line in (HOME / "status.env").read_text().splitlines():
+        key, sep, value = line.partition("=")
+        if sep and not key.startswith("#"):
+            values[key.strip()] = value.strip()
+    return values
+
+
+def get(url, context=None, host=None):
+    req = urllib.request.Request(url, headers={"Host": host} if host else {})
+    with urllib.request.urlopen(req, timeout=TIMEOUT, context=context) as r:
+        return r.status
+
+
+def via_proxy(host):
+    """GET / über havora-proxy mit SNI und Zertifikatsprüfung (System-CAs)."""
+    ctx = ssl.create_default_context()
+    with socket.create_connection((PROXY_ADDR, PORTS["proxy"]), timeout=TIMEOUT) as raw:
+        with ctx.wrap_socket(raw, server_hostname=host) as s:
+            s.sendall(f"GET /config.js HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n".encode())
+            line = s.recv(64).split(b"\r\n", 1)[0].decode(errors="replace")
+    parts = line.split()
+    if len(parts) < 2 or parts[1] != "200":
+        raise OSError(f"https://{host}/config.js: {line or 'keine Antwort'}")
+
+
+def udp_listening(port):
+    out = subprocess.run(["ss", "-Hlun", f"sport = :{port}"], capture_output=True, text=True, timeout=10)
+    return bool(out.stdout.strip())
+
+
+def conference():
+    s = settings()
+    host = s["MEET_HOST"]
+    failed, ok = [], []
+    for name, url in (("Web", f"http://127.0.0.1:{PORTS['web']}/config.js"),
+                      # /health lässt Prosody nur aus dem Container zu; BOSH antwortet
+                      # auf GET mit einer Hinweisseite
+                      ("Prosody", f"http://127.0.0.1:{PORTS['prosody']}/http-bind"),
+                      ("Anmeldung", f"http://127.0.0.1:{PORTS['api']}/havora-auth/health")):
+        try:
+            get(url)
+            ok.append(name)
+        except (OSError, urllib.error.URLError) as e:
+            failed.append(f"{name}: {getattr(e, 'reason', e)}")
+    if failed:
+        return 2, f"{host}: {'; '.join(failed)}" + (f" (in Ordnung: {', '.join(ok)})" if ok else "")
+    try:
+        via_proxy(host)
+    except ssl.SSLCertVerificationError as e:
+        return 1, f"{host}: Zertifikat nicht vertrauenswürdig ({e.verify_message})"
+    except OSError as e:
+        return 2, f"{host} über havora-proxy nicht erreichbar: {e}"
+    return 0, f"https://{host} erreichbar (Web, Prosody, Anmeldung)"
+
+
+def videobridge():
+    s = settings()
+    port = s.get("JVB_PORT", "10000")
+    try:
+        get(f"http://127.0.0.1:{PORTS['jvb']}/about/health")
+    except (OSError, urllib.error.URLError) as e:
+        return 2, f"nicht gesund: {getattr(e, 'reason', e)}"
+    if not udp_listening(port):
+        return 2, f"gesund, aber UDP {port} nicht offen"
+    return 0, f"gesund, Medien über UDP {port}"
+
+
+def asterisk(command):
+    """Befehl in Asterisk (Container havora-meet-sip des Dienstnutzers)."""
+    if ASTERISK:
+        args = [ASTERISK, command]
+    else:
+        # Im Dienste-Manager von hv-meet (runuser hätte keine cgroup für exec)
+        pwd.getpwnam(USER)
+        args = ["systemd-run", "--quiet", f"--machine={USER}@", "--user", "--pipe", "--wait",
+                "podman", "exec", "havora-meet-sip", "asterisk", "-rx", command]
+    out = subprocess.run(args, capture_output=True, text=True, timeout=20, cwd="/")
+    if out.returncode != 0:
+        # Ohne Warnungen von Podman (z. B. cgroup-Manager ohne Sitzung)
+        lines = [x for x in (out.stderr or out.stdout).splitlines() if x.strip() and "level=warning" not in x]
+        raise OSError(" ".join(lines)[:200] or f"Exit {out.returncode}")
+    return out.stdout
+
+
+def calls():
+    """Laufende Gespräche von der Telefonanlage: (Anzahl, davon mit SRTP)."""
+    out = asterisk("core show channels concise")
+    names = [line.split("!")[0] for line in out.splitlines() if line.startswith("PJSIP/pbx-")]
+    secure = 0
+    for name in names:
+        if "HAVORA_SRTP=1" in asterisk(f"core show channel {name}"):
+            secure += 1
+    return len(names), secure
+
+
+def dialin():
+    """Kurz im Text; Einzelheiten als Metriken (stehen in havora status --json)."""
+    s = settings()
+    target = f"{s.get('SIP_USER')}@{s.get('SIP_REGISTRAR')}"
+    transport = s.get("SIP_TRANSPORT", "?")
+    regs = asterisk("pjsip show registrations")
+    line = next((x for x in regs.splitlines() if x.strip().startswith("pbx/")), "")
+    if "Registered" not in line:
+        state = line.split()[-1] if line.split() else "keine Registrierung"
+        return 2, f"Nebenstelle {target} nicht angemeldet ({state})"
+    contacts = asterisk("pjsip show contacts")
+    jigasi = next((x for x in contacts.splitlines() if "jigasi/" in x and "Contact:" in x), "")
+    if not jigasi:
+        return 2, f"angemeldet ({transport.upper()}), Jigasi aber nicht bei Asterisk"
+    if "Avail" not in jigasi and "NonQual" not in jigasi:
+        return 1, f"angemeldet ({transport.upper()}), Jigasi antwortet nicht"
+    n, secure = calls()
+    metrics = (f"calls={n}|calls_encrypted={secure}|tls={1 if transport == 'tls' else 0}"
+               f"|srtp_required={1 if s.get('SRTP') == 'required' and transport == 'tls' else 0}")
+    return 0, f"angemeldet ({transport.upper()}), {n} Gespräch(e), davon {secure} verschlüsselt", metrics
+
+
+def check(name, fn):
+    metrics = "-"
+    try:
+        state, text, *rest = fn()
+        metrics = rest[0] if rest else "-"
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
+        state, text = 3, f"nicht prüfbar: {e}"
+    # Eine Zeile je Dienst (Format des Local-Checks)
+    print(f'{state} "{name}" {metrics} {" ".join(str(text).split())}')
+
+
+def main():
+    try:
+        s = settings()
+    except OSError as e:
+        print(f'3 "Videokonferenz" - status.env nicht lesbar: {e}')
+        return
+    check("Videokonferenz", conference)
+    check("Videobridge", videobridge)
+    if s.get("DIALIN") == "1":
+        check("Telefoneinwahl", dialin)
+
+
+if __name__ == "__main__":
+    main()

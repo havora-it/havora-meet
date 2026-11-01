@@ -1,0 +1,37 @@
+havora-meet (0.1.0) unstable; urgency=medium
+
+  * Erste Fassung (optionales Modul meet): Jitsi Meet stable-11248 aus den
+    Images havora-meet/{web,prosody,jicofo,jvb} (Spiegel von
+    ghcr.io/jitsi, freehold-images), rootless beim Dienstnutzer hv-meet.
+    Videobridge als Edge-Dienst mit Network=host, Medien über UDP 10000
+    (meet.jvb.udp_port), keine STUN-Anfragen an Dritte.
+  * Anmeldung: Konferenzen eröffnen nur Mitglieder von
+    meet.access.user_groups (Standard havora-meet-users, fehlende Gruppen
+    legt havora-meet-groups.service an). meet-api (eigener Dienst, nur
+    Standardbibliothek, Image havora-meet/python) meldet sie per OIDC
+    (Client meet, allowed_groups) bei Authelia an und stellt JWT für
+    Prosody aus (config.tokenAuthUrl); Gäste treten über die Gast-Domain
+    ohne Konto bei.
+  * Dauerhafte Lobby als Vorgabe (meet.lobby: always): Gäste und
+    Telefonteilnehmer warten auch vor dem Gastgeber in der Lobby, der
+    Gastgeber (JWT, owner) lässt sie herein; persistent_lobby plus eigenes
+    Prosody-Modul mod_havora_lobby. meet.lobby: off: Warten auf den
+    Gastgeber.
+  * Apps: Anmeldung aus Android/iOS und jitsi-meet-electron über den
+    Browser des Systems, Rückkehr per org.jitsi.meet:// bzw. jitsi-meet://
+    mit JWT.
+  * TURN von havora-turn über Prosody (mod_external_services, XEP-0215):
+    zeitlich begrenzte Zugangsdaten aus turn_secret, UDP/TCP 3478 und TLS
+    über 443 bzw. 5349; STUN für P2P ebenfalls über coturn.
+  * Telefoneinwahl (meet.dialin, ADR 0026): Asterisk 22 (Image
+    havora-meet/asterisk) meldet sich als Nebenstelle ausgehend an der
+    Telefonanlage an (TLS, TCP oder UDP, optional SRTP), fragt die
+    Konferenz-PIN ab und reicht an Jigasi weiter (X-Room-Name). PINs aus
+    meet-api (conference mapper), Einwahlnummer und PIN in der Konferenz.
+    Kein offener SIP-Port, nur der RTP-Bereich (Standard UDP 22000–22099).
+  * havora status: Videokonferenz (Web, Prosody, Anmeldung, über
+    havora-proxy), Videobridge, Telefoneinwahl (Nebenstelle angemeldet,
+    Jigasi bereit). CrowdSec: Collection crowdsecurity/asterisk für das
+    Log von Asterisk; für Jitsi gibt es keine Hub-Einträge.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Sat, 31 Oct 2026 22:00:00 +0100

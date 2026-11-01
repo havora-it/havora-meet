@@ -1,0 +1,16 @@
+[Unit]
+Description=Havora Workspace: AD-Gruppen der Videokonferenz anlegen
+Documentation=man:havora-meet(8)
+After=havora-unlock.service
+# Nur mit entsperrten Daten und eingerichtetem Modul
+ConditionPathIsMountPoint=/srv/hv/meet
+ConditionPathExists=/etc/havora/meet-groups.json
+
+[Service]
+Type=oneshot
+# Bei der ersten Einrichtung startet bzw. provisioniert Samba noch: warten
+ExecStart=/usr/sbin/havora-meet groups --wait 600
+TimeoutStartSec=900
+# Vermerk, wen der Lauf schon aufgenommen hat (Nutzer aus der Antwortdatei)
+StateDirectory=havora-meet
+StateDirectoryMode=0700

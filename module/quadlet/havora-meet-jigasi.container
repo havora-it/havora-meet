@@ -1,0 +1,51 @@
+# Jigasi (Telefoneinwahl, Edge-Dienst): Network=host, weil die Sprache
+# zwischen Asterisk, Jigasi und Videobridge über 127.0.0.1 läuft. Meldet
+# sich lokal bei Asterisk an (127.0.0.1:5065), SIP-Port 5070 und
+# Sprache UDP 22100–22199 sind nicht öffentlich (Firewall).
+[Unit]
+Description=Havora: Telefoneinwahl in Konferenzen (Jigasi)
+# Keine harte Abhängigkeit von Prosody bzw. Asterisk: Jigasi verbindet sich
+# selbst neu; ein hängender Start von Prosody hält es so nicht auf
+After=network-online.target
+
+[Container]
+Image=registry.havora-it.de/havora-meet/jigasi:11248
+ContainerName=havora-meet-jigasi
+Network=host
+UserNS=keep-id:uid=1000,gid=1000
+EnvironmentFile=%h/jigasi.env
+Environment=S6_READ_ONLY_ROOT=1
+# s6-overlay (Nutzer s6) braucht ein beschreibbares, ausführbares /run
+Tmpfs=/run:rw,exec,mode=1777
+Environment=JIGASI_MAX_MEMORY=384m
+Tmpfs=/config
+ReadOnly=true
+NoNewPrivileges=true
+DropCapability=all
+LogDriver=journald
+LogOpt=tag=jigasi
+# /about/health meldet ohne Testanruf (HEALTH_CHECK_SIP_URI) immer „GW not
+# ready“; gesund heißt hier: Jigasi läuft. Die Anmeldung bei Asterisk prüft
+# havora status (Telefoneinwahl)
+HealthCmd=curl -fsS -o /dev/null http://127.0.0.1:8788/about/version
+HealthInterval=30s
+HealthTimeout=10s
+HealthStartPeriod=120s
+HealthRetries=3
+Notify=healthy
+HealthOnFailure=kill
+AutoUpdate=registry
+
+[Service]
+Restart=on-failure
+RestartSec=10s
+# Erster Start je Image-Version: Podman 5.4 kopiert das Image wegen
+# UserNS=keep-id mit geänderten Eigentümern (keine idmapped Mounts im
+# rootless overlay), auf ZFS mit fsync je Datei; im E2E bis 15 min
+# (Videobridge). Danach Sekunden. Siehe README, Bekannte Probleme
+TimeoutStartSec=1800
+MemoryHigh=512M
+MemoryMax=640M
+
+[Install]
+WantedBy=default.target

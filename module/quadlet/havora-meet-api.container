@@ -1,0 +1,52 @@
+# meet-api (Havora): Anmeldung zum Eröffnen von Konferenzen per OIDC über
+# Authelia, danach JWT für Prosody; Konferenz-PINs der Telefoneinwahl.
+# 127.0.0.1:8096 für havora-proxy (/havora-auth, /havora-dialin),
+# 127.0.0.1:8099 nur für Asterisk (PIN → Raum). Programm aus dem Paket
+# (/usr/share/havora/modules/meet/bin/meet-api), Python aus dem Image.
+[Unit]
+Description=Havora: Videokonferenz-Anmeldung und PINs (meet-api)
+After=network-online.target
+
+[Container]
+Image=registry.havora-it.de/havora-meet/python:3.14
+ContainerName=havora-meet-api
+# Authelia ({{ hostname('sso') }}) über havora-proxy auf 127.0.0.1 des Hosts
+Network=pasta:--map-host-loopback,169.254.1.3
+AddHost={{ hostname('sso') }}:169.254.1.3
+PublishPort=127.0.0.1:8096:8096/tcp
+PublishPort=127.0.0.1:8099:8099/tcp
+# Als root im Container (= hv-meet, ohne Capabilities): Konfiguration 0600
+User=0:0
+Volume=/usr/share/havora/modules/meet/bin/meet-api:/opt/havora/meet-api:ro
+Volume=%h/api:/data
+# Zertifikate des Hosts (Authelia hinter havora-proxy); das Verzeichnis,
+# damit ein neues Bündel (update-ca-certificates) ohne Neustart gilt
+Volume=/etc/ssl/certs:/etc/ssl/certs:ro
+Environment=SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
+Environment=TZ={{ config.customer.timezone }}
+Environment=PYTHONDONTWRITEBYTECODE=1
+Exec=python3 -I /opt/havora/meet-api serve /data/api.json
+ReadOnly=true
+NoNewPrivileges=true
+DropCapability=all
+LogDriver=journald
+LogOpt=tag=meet-api
+HealthCmd=["python3", "-I", "/opt/havora/meet-api", "health"]
+HealthInterval=30s
+HealthTimeout=10s
+HealthStartPeriod=20s
+HealthRetries=3
+Notify=healthy
+HealthOnFailure=kill
+AutoUpdate=registry
+
+[Service]
+ExecStartPre=mkdir -p %h/api
+Restart=on-failure
+RestartSec=10s
+TimeoutStartSec=300
+MemoryHigh=64M
+MemoryMax=96M
+
+[Install]
+WantedBy=default.target

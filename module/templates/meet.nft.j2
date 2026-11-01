@@ -1,0 +1,10 @@
+# Von havora verwaltet (Modul meet) – nicht von Hand ändern.
+# Videobridge (rootless, Network=host): Medien aller Teilnehmer über UDP
+# {{ config.meet.jvb.udp_port }}. Signalisierung nur über havora-proxy (443).
+add element inet host public_udp { {{ config.meet.jvb.udp_port }} }
+{%- if config.meet.dialin.enabled %}
+{%- set r = config.meet.dialin.rtp_ports %}
+# Telefoneinwahl: Sprache von der Telefonanlage an Asterisk (UDP {{ r.min }}–{{ r.max }}).
+# SIP selbst nur ausgehend (Registrierung), kein offener SIP-Port.
+add element inet host public_udp { {{ r.min }}-{{ r.max }} }
+{%- endif %}

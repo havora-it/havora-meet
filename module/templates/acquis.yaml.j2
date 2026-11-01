@@ -1,0 +1,10 @@
+# Von havora verwaltet (Modul meet) – nicht von Hand ändern.
+# Log von Asterisk (Telefoneinwahl, Tag asterisk im Journal) für die
+# Collection crowdsecurity/asterisk (Fehlanmeldungen, Abtasten von
+# Nebenstellen). Jitsi selbst hat keine Hub-Einträge; die Webzugriffe
+# erfasst havora-proxy (Caddy).
+source: journalctl
+journalctl_filter:
+  - CONTAINER_NAME=havora-meet-sip
+labels:
+  type: syslog

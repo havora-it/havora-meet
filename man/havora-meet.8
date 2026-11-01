@@ -1,0 +1,72 @@
+.TH HAVORA-MEET 8 "2026-10-31" "havora-meet 0.1.0" "Havora Workspace"
+.SH NAME
+havora-meet \- Hilfsbefehle der Videokonferenz (Jitsi) auf Havora-Servern
+.SH SYNOPSIS
+.B havora-meet groups
+[\fB\-\-wait\fR \fIsek\fR]
+.br
+.B havora-meet pin
+.I raum
+.SH BESCHREIBUNG
+Das optionale Modul
+.B meet
+betreibt Jitsi Meet rootless beim Dienstnutzer
+.B hv-meet
+unter meet.<domain>: Weboberfläche, Prosody, Jicofo, die Videobridge
+(Edge-Dienst mit Network=host, Medien über UDP 10000) und meet-api
+(Anmeldung über Authelia, Konferenz-PINs). Mit
+.B meet.dialin
+kommen Asterisk (Nebenstelle an der Telefonanlage des Kunden mit
+PIN-Abfrage) und Jigasi dazu. Einschalten mit
+.BR "havora module enable meet" .
+.PP
+Konferenzen eröffnen nur Mitglieder der AD-Gruppen in
+.B meet.access.user_groups
+(Standard havora-meet-users) nach der Anmeldung per SSO; Gäste treten ohne
+Konto mit dem Link bei, sobald jemand mit Konto in der Konferenz ist.
+.SH BEFEHLE
+.TP
+.B groups
+Legt die AD-Gruppen aus meet.access.user_groups an, falls sie fehlen (leer,
+über havora-samba-exec);
+.B --wait
+.I sek
+wartet so lange auf den Samba-DC. Läuft als havora-meet-groups.service über
+havora-meet-groups.timer (1 Minute nach
+.BR "havora apply" ,
+dann stündlich). Nutzer aus
+.B users
+der Antwortdatei kommen einmalig in die erste Gruppe, sobald es ihr AD-Konto
+gibt (wie havora-chat): Entfernt wird nie; nimmt ein Admin einen Nutzer
+heraus, bleibt er draußen (vermerkt je Konto mit Name und whenCreated).
+.TP
+.BI pin " raum"
+Zeigt die Konferenz-PIN eines Raums (legt sie beim ersten Mal an), z. B.
+für Einladungen mit Telefoneinwahl. Die PIN gilt, bis der Raum 90 Tage
+lang nicht genutzt wurde.
+.SH DATEIEN
+.TP
+/etc/havora/meet-groups.json
+AD-Gruppen und Nutzer aus der Antwortdatei für havora-meet groups (havora apply).
+.TP
+/var/lib/havora-meet/groups-state.json
+Bereits aufgenommene Nutzer (Name|whenCreated).
+.TP
+/srv/hv/meet/api/api.json
+Einstellungen von meet-api mit Secrets (0600 hv-meet).
+.TP
+/srv/hv/meet/api/dialin.sqlite
+Zuordnung PIN → Raum.
+.TP
+/srv/hv/meet/asterisk/
+Konfiguration von Asterisk (Telefoneinwahl); pjsip.conf mit dem Passwort
+der Nebenstelle (0600 hv-meet).
+.TP
+/etc/havora/proxy.d/meet.caddy
+Adresse bei havora-proxy.
+.TP
+/etc/havora/firewall.d/50-meet.nft
+UDP der Videobridge, mit Telefoneinwahl der RTP-Bereich.
+.SH SIEHE AUCH
+.BR havora (8),
+.BR havora-turn (8)

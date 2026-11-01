@@ -1,0 +1,52 @@
+# Prosody (XMPP-Signalisierung von Jitsi). Nur auf 127.0.0.1: 5222 für
+# Videobridge, Jigasi und Jicofo (über 169.254.1.3), 5280 (BOSH, WebSocket)
+# für havora-proxy. Anmeldung per JWT (meet-api), Gäste anonym über die
+# Gast-Domain. Daten: Dienstkonten unter %h/prosody.
+[Unit]
+Description=Havora: Videokonferenz-Signalisierung (Prosody)
+After=network-online.target
+
+[Container]
+Image=registry.havora-it.de/havora-meet/prosody:11248
+ContainerName=havora-meet-prosody
+PublishPort=127.0.0.1:5222:5222/tcp
+PublishPort=127.0.0.1:5280:5280/tcp
+# Prosody läuft im Image als s6 (UID 1000); so gehören ihm die Daten von
+# hv-meet
+UserNS=keep-id:uid=1000,gid=1000
+EnvironmentFile=%h/prosody.env
+Environment=S6_READ_ONLY_ROOT=1
+# s6-overlay (Nutzer s6) braucht ein beschreibbares, ausführbares /run
+Tmpfs=/run:rw,exec,mode=1777
+Volume=%h/prosody:/var/lib/prosody
+Tmpfs=/config
+# Eigene Module (mod_havora_lobby) aus dem Paket
+Volume=/usr/share/havora/modules/meet/prosody:/prosody-plugins-custom:ro
+ReadOnly=true
+NoNewPrivileges=true
+DropCapability=all
+LogDriver=journald
+LogOpt=tag=prosody
+HealthCmd=curl -fsS -o /dev/null http://127.0.0.1:5280/health
+HealthInterval=30s
+HealthTimeout=10s
+HealthStartPeriod=60s
+HealthRetries=3
+Notify=healthy
+HealthOnFailure=kill
+AutoUpdate=registry
+
+[Service]
+ExecStartPre=mkdir -p %h/prosody
+Restart=on-failure
+RestartSec=10s
+# Erster Start je Image-Version: Podman 5.4 kopiert das Image wegen
+# UserNS=keep-id mit geänderten Eigentümern (keine idmapped Mounts im
+# rootless overlay), auf ZFS mit fsync je Datei; im E2E bis 15 min
+# (Videobridge). Danach Sekunden. Siehe README, Bekannte Probleme
+TimeoutStartSec=1800
+MemoryHigh=192M
+MemoryMax=256M
+
+[Install]
+WantedBy=default.target

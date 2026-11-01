@@ -1,0 +1,268 @@
+# Videokonferenz (Paket havora-meet, optional): Jitsi Meet für Konferenzen
+# mit Externen, optional mit Telefoneinwahl über die Telefonanlage des
+# Kunden (ADR 0026). Rootless beim Dienstnutzer hv-meet.
+#
+# - web (Jitsi Meet im Browser), prosody (XMPP-Signalisierung), jicofo
+#   (Konferenzen), jvb (Videobridge, Edge-Dienst mit Network=host, UDP)
+# - api (eigener Dienst, bin/meet-api): Anmeldung per OIDC über Authelia →
+#   JWT für Prosody (token-Auth); Konferenz-PINs der Telefoneinwahl
+# - mit meet.dialin: sip (Asterisk, Nebenstelle an der Telefonanlage mit
+#   PIN-Abfrage) und jigasi (SIP ↔ Konferenz), beide Network=host
+#
+# Konferenzen eröffnen nur angemeldete Mitglieder von
+# meet.access.user_groups; Gäste treten über die Gast-Domain ohne Konto bei,
+# sobald jemand mit Konto da ist. TURN kommt von havora-turn (zeitlich
+# begrenzte Zugangsdaten aus turn_secret über Prosody, XEP-0215).
+name: meet
+package: havora-meet
+# Optional: havora module enable meet
+tier: optional
+user: hv-meet
+datasets:
+  # Home: Konfiguration, Prosody-Daten (Dienstkonten), PIN-Zuordnung,
+  # Podman-Speicher
+  - name: meet
+# identity: Authelia als OIDC-Anbieter; proxy: meet.<domain> und TLS
+requires: [host, identity, proxy]
+# meet.<domain>, übersteuerbar mit domain.hostnames
+hostnames: [meet]
+oidc_clients:
+  # meet-api meldet Konferenz-Eröffner bei Authelia an (vertraulich, PKCE)
+  - id: meet
+    name: Videokonferenz
+    redirect_uris: ["https://{{ hostname('meet') }}/havora-auth/callback"]
+    scopes: [openid, profile, email, groups]
+    # Nur Mitglieder dieser AD-Gruppen (auch verschachtelt) kommen bei
+    # Authelia durch (havora-core >= 0.13.0)
+    allowed_groups: config.meet.access.user_groups
+secrets:
+  # Signatur der JWT, die meet-api ausstellt und Prosody prüft (HS256)
+  - {name: meet_jwt, type: token}
+  # Signatur des Cookies von meet-api während der Anmeldung (state, PKCE)
+  - {name: meet_cookie, type: token}
+  # Dienstkonten in Prosody (auth.meet.jitsi): Jicofo, Videobridge, Jigasi
+  - {name: meet_jicofo, type: password}
+  - {name: meet_jvb, type: password}
+  - {name: meet_jigasi, type: password}
+  # Jigasi meldet sich lokal bei Asterisk an (127.0.0.1)
+  - {name: meet_sip_local, type: token}
+healthchecks: [havora-meet-web, havora-meet-prosody, havora-meet-jicofo, havora-meet-jvb, havora-meet-api,
+               havora-meet-jigasi, havora-meet-sip]
+notices:
+  - when: "config.turn is not defined"
+    path: meet
+    level: info
+    message: >-
+      ohne havora-turn: Teilnehmer, die die Videobridge weder per UDP
+      erreichen noch über TURN/TLS auf 443 ausweichen können (Firmennetze,
+      die nur 443 erlauben), kommen in Konferenzen ohne Bild und Ton
+  - when: "config.meet.dialin.enabled"
+    path: meet/dialin
+    level: info
+    message: >-
+      Telefoneinwahl an: Konferenzen mit Telefonteilnehmern sind nicht
+      Ende-zu-Ende-verschlüsselt (Jitsi schaltet E2EE ab, sobald jemand per
+      Telefon teilnimmt). Für reine Telefonkonferenzen empfiehlt sich der
+      Konferenzraum der Telefonanlage
+status_checks:
+  # Web, Prosody, Videobridge; mit dialin Nebenstelle und Jigasi
+  - run: bin/status
+files:
+  # Umgebung der Jitsi-Container (Einstellungen der Images von
+  # docker-jitsi-meet); prosody.env, jicofo.env, jvb.env und jigasi.env mit
+  # Passwörtern (0600)
+  - template: web.env.j2
+    dest: "{{ home }}/web.env"
+    owner: hv-meet
+    reload: [havora-meet-web.service]
+    restart: true
+  - template: web/custom-config.js.j2
+    dest: "{{ home }}/web/custom-config.js"
+    owner: hv-meet
+    reload: [havora-meet-web.service]
+    restart: true
+  - template: web/custom-interface_config.js.j2
+    dest: "{{ home }}/web/custom-interface_config.js"
+    owner: hv-meet
+    reload: [havora-meet-web.service]
+    restart: true
+  - template: prosody.env.j2
+    dest: "{{ home }}/prosody.env"
+    mode: "0600"
+    owner: hv-meet
+    reload: [havora-meet-prosody.service]
+    restart: true
+  - template: jicofo.env.j2
+    dest: "{{ home }}/jicofo.env"
+    mode: "0600"
+    owner: hv-meet
+    reload: [havora-meet-jicofo.service]
+    restart: true
+  - template: jvb.env.j2
+    dest: "{{ home }}/jvb.env"
+    mode: "0600"
+    owner: hv-meet
+    reload: [havora-meet-jvb.service]
+    restart: true
+  - template: jvb/custom-jvb.conf.j2
+    dest: "{{ home }}/jvb/custom-jvb.conf"
+    owner: hv-meet
+    reload: [havora-meet-jvb.service]
+    restart: true
+  # meet-api: Anmeldung (OIDC → JWT) und PINs; enthält Secrets (0600)
+  - template: api.json.j2
+    dest: "{{ home }}/api/api.json"
+    mode: "0600"
+    owner: hv-meet
+    reload: [havora-meet-api.service]
+    restart: true
+  # Telefoneinwahl: Jigasi und Asterisk
+  - template: jigasi.env.j2
+    dest: "{{ home }}/jigasi.env"
+    mode: "0600"
+    owner: hv-meet
+    when: "config.meet.dialin.enabled"
+    reload: [havora-meet-jigasi.service]
+    restart: true
+  - template: asterisk/pjsip.conf.j2
+    dest: "{{ home }}/asterisk/pjsip.conf"
+    mode: "0600"
+    owner: hv-meet
+    when: "config.meet.dialin.enabled"
+    reload: [havora-meet-sip.service]
+    restart: true
+  - template: asterisk/extensions.conf.j2
+    dest: "{{ home }}/asterisk/extensions.conf"
+    owner: hv-meet
+    when: "config.meet.dialin.enabled"
+    reload: [havora-meet-sip.service]
+    restart: true
+  - template: asterisk/asterisk.conf.j2
+    dest: "{{ home }}/asterisk/asterisk.conf"
+    owner: hv-meet
+    when: "config.meet.dialin.enabled"
+    reload: [havora-meet-sip.service]
+    restart: true
+  - template: asterisk/modules.conf.j2
+    dest: "{{ home }}/asterisk/modules.conf"
+    owner: hv-meet
+    when: "config.meet.dialin.enabled"
+    reload: [havora-meet-sip.service]
+    restart: true
+  - template: asterisk/rtp.conf.j2
+    dest: "{{ home }}/asterisk/rtp.conf"
+    owner: hv-meet
+    when: "config.meet.dialin.enabled"
+    reload: [havora-meet-sip.service]
+    restart: true
+  - template: asterisk/logger.conf.j2
+    dest: "{{ home }}/asterisk/logger.conf"
+    owner: hv-meet
+    when: "config.meet.dialin.enabled"
+    reload: [havora-meet-sip.service]
+    restart: true
+  # Teile des Asterisk-Kerns, die immer starten (sonst Fehler im Log)
+  - template: asterisk/off.conf.j2
+    dest: "{{ home }}/asterisk/cdr.conf"
+    owner: hv-meet
+    when: "config.meet.dialin.enabled"
+    reload: [havora-meet-sip.service]
+    restart: true
+  - template: asterisk/off.conf.j2
+    dest: "{{ home }}/asterisk/cel.conf"
+    owner: hv-meet
+    when: "config.meet.dialin.enabled"
+    reload: [havora-meet-sip.service]
+    restart: true
+  - template: asterisk/manager.conf.j2
+    dest: "{{ home }}/asterisk/manager.conf"
+    owner: hv-meet
+    when: "config.meet.dialin.enabled"
+    reload: [havora-meet-sip.service]
+    restart: true
+  - template: asterisk/indications.conf.j2
+    dest: "{{ home }}/asterisk/indications.conf"
+    owner: hv-meet
+    when: "config.meet.dialin.enabled"
+    reload: [havora-meet-sip.service]
+    restart: true
+  - template: asterisk/empty.conf.j2
+    dest: "{{ home }}/asterisk/features.conf"
+    owner: hv-meet
+    when: "config.meet.dialin.enabled"
+    reload: [havora-meet-sip.service]
+    restart: true
+  - template: asterisk/empty.conf.j2
+    dest: "{{ home }}/asterisk/acl.conf"
+    owner: hv-meet
+    when: "config.meet.dialin.enabled"
+    reload: [havora-meet-sip.service]
+    restart: true
+  - template: asterisk/empty.conf.j2
+    dest: "{{ home }}/asterisk/udptl.conf"
+    owner: hv-meet
+    when: "config.meet.dialin.enabled"
+    reload: [havora-meet-sip.service]
+    restart: true
+  - template: asterisk/empty.conf.j2
+    dest: "{{ home }}/asterisk/pjproject.conf"
+    owner: hv-meet
+    when: "config.meet.dialin.enabled"
+    reload: [havora-meet-sip.service]
+    restart: true
+  - template: asterisk/empty.conf.j2
+    dest: "{{ home }}/asterisk/ccss.conf"
+    owner: hv-meet
+    when: "config.meet.dialin.enabled"
+    reload: [havora-meet-sip.service]
+    restart: true
+  - template: asterisk/empty.conf.j2
+    dest: "{{ home }}/asterisk/stasis.conf"
+    owner: hv-meet
+    when: "config.meet.dialin.enabled"
+    reload: [havora-meet-sip.service]
+    restart: true
+  # AD-Gruppen aus meet.access.user_groups anlegen, falls sie fehlen
+  # (havora-meet-groups.service als root, ausgelöst vom Timer)
+  # Neue Liste: Timer neu starten (nächster Lauf nach 1 min); den Dienst
+  # selbst nicht, er wartet ggf. auf Samba und hielte apply auf
+  - template: groups.json.j2
+    dest: /etc/havora/meet-groups.json
+    reload: [havora-meet-groups.timer]
+    restart: true
+  # Adressen und Schalter für bin/status (ohne Secrets)
+  - template: status.env.j2
+    dest: "{{ home }}/status.env"
+    owner: hv-meet
+  # meet.<domain> bei havora-proxy
+  - template: proxy.caddy.j2
+    dest: /etc/havora/proxy.d/meet.caddy
+    check: [/usr/sbin/havora-proxy, check]
+    reload: [havora-proxy-reload.service]
+  # Videobridge (UDP), mit dialin die Sprache von der Telefonanlage (RTP)
+  - template: meet.nft.j2
+    dest: /etc/havora/firewall.d/50-meet.nft
+    check: [nft, -c, -f, /usr/share/havora-firewall/host.nft]
+    reload: [havora-firewall.service]
+  # Asterisk-Log aus dem Journal (Collection crowdsecurity/asterisk); nur
+  # mit havora-crowdsec und Telefoneinwahl
+  - template: acquis.yaml.j2
+    dest: /etc/crowdsec/acquis.d/havora-meet.yaml
+    when: "config.crowdsec is defined and config.meet.dialin.enabled"
+    check: [crowdsec, -c, /etc/crowdsec/config.yaml, -t, -error]
+    reload: [crowdsec.service]
+quadlets:
+  - file: havora-meet-prosody.container
+  - file: havora-meet-jicofo.container
+  - file: havora-meet-jvb.container
+  - file: havora-meet-web.container
+  - file: havora-meet-api.container
+  # Asterisk vor Jigasi: Jigasi meldet sich beim Start dort an
+  - file: havora-meet-sip.container
+    when: "config.meet.dialin.enabled"
+  - file: havora-meet-jigasi.container
+    when: "config.meet.dialin.enabled"
+enable:
+  # AD-Gruppen: erster Lauf 1 min nach apply (Samba startet dort erst nach
+  # den Units), dann stündlich
+  - havora-meet-groups.timer
