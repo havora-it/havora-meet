@@ -139,4 +139,4 @@ meet:
 
 ## Dashboard
 
-Ab 0.2.0 meldet das Modul Kacheln für das Dashboard unter `start.<domain>/portal/` an (`portal` in `module.yaml`, Modulvertrag aus havora-core 0.66.0, Darstellung havora-proxy 0.17.0): Videokonferenz (Dienste). Gäste sehen keine Kacheln.
+Ab 0.2.0 meldet das Modul Kacheln für das Dashboard unter `start.<domain>/portal/` an (`portal` in `module.yaml`, Modulvertrag aus havora-core 0.67.0, Darstellung havora-proxy 0.17.0): Videokonferenz (Dienste). Gäste sehen keine Kacheln.
