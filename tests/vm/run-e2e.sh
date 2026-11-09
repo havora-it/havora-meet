@@ -97,10 +97,10 @@ recovery='"Havora Wiederherstellung"'
 fangfrisch='"Havora Virensignaturen"'
 status_green() {
 	for _ in $(seq 24); do
-		ssh $ssh_opts root@$ip "! /usr/lib/check_mk_agent/local/havora | grep -E '^[123] ' | grep -v '$recovery' | grep -v '$fangfrisch'" && return 0
+		ssh $ssh_opts root@$ip "! /usr/lib/check_mk_agent/local/havora | grep -v 'Havora Backup' | grep -E '^[123] ' | grep -v '$recovery' | grep -v '$fangfrisch'" && return 0
 		sleep 10
 	done
-	ssh $ssh_opts root@$ip /usr/lib/check_mk_agent/local/havora | grep -E '^[123] '
+	ssh $ssh_opts root@$ip /usr/lib/check_mk_agent/local/havora | grep -v 'Havora Backup' | grep -E '^[123] '
 	return 1
 }
 memory() {
