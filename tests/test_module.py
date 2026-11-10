@@ -31,13 +31,15 @@ DIALIN = {
             "transport": "tls"},
     "srtp": "optional",
     "rtp_ports": {"min": 22000, "max": 22099},
+    "sources": [],
 }
 MEET = {
     "access": {"user_groups": ["havora-meet-users"]},
     "guests": {"enabled": True},
     "lobby": "always",
     "jvb": {"udp_port": 10000, "advertise_ips": []},
-    "dialin": {"enabled": False, "numbers": [], "language": "de", "rtp_ports": {"min": 22000, "max": 22099}},
+    "dialin": {"enabled": False, "numbers": [], "language": "de", "rtp_ports": {"min": 22000, "max": 22099},
+               "sources": []},
     "brand": "Videokonferenz",
     "language": "de",
 }
@@ -73,10 +75,13 @@ def env(directory, config, facts=FACTS):
     e = jinja2.Environment(loader=jinja2.FileSystemLoader(str(directory)), undefined=jinja2.StrictUndefined,
                            keep_trailing_newline=True, autoescape=False)
     e.filters["network"] = lambda v: str(ipaddress.ip_interface(v).network)
-    e.tests["ipv4"] = lambda v: isinstance(v, str) and ipaddress.ip_address(v).version == 4
-    e.tests["ipv6"] = lambda v: isinstance(v, str) and ipaddress.ip_address(v).version == 6
+    # wie havora-core: auch Netze (CIDR)
+    e.tests["ipv4"] = lambda v: isinstance(v, str) and ipaddress.ip_network(v, strict=False).version == 4
+    e.tests["ipv6"] = lambda v: isinstance(v, str) and ipaddress.ip_network(v, strict=False).version == 6
     e.globals.update(config=config, facts=facts, module=META, home="/srv/hv/meet", hostname=hostname,
-                     secret=lambda n: f"geheim-{n}")
+                     secret=lambda n: f"geheim-{n}",
+                     # visibility() aus havora-core 0.109.0 (ADR 0042): meet.web ist immer öffentlich
+                     visibility=lambda label: {"meet": "public"}[label])
     return e
 
 
@@ -125,7 +130,7 @@ def condition(expr, config):
 def test_module_contract():
     assert META["name"] == "meet" and META["package"] == "havora-meet" and META["tier"] == "optional"
     assert META["user"] == "hv-meet" and META["requires"] == ["host", "identity", "proxy"]
-    assert META["hostnames"] == ["meet"]
+    assert META["hostnames"] == []  # Name unter exposure (ADR 0042)
     client = META["oidc_clients"][0]
     assert client["id"] == "meet" and client["allowed_groups"] == "config.meet.access.user_groups"
     assert client["redirect_uris"] == ["https://{{ hostname('meet') }}/havora-auth/callback"]
@@ -187,6 +192,12 @@ def test_schema():
     bad = copy.deepcopy(DIALIN)
     bad["numbers"] = [{"number": "030 1234567"}]
     assert list(v.iter_errors({"dialin": bad}))
+    # Adressen der Telefonanlage (F11)
+    for sources, ok in ((["185.88.84.0/24", "192.0.2.7", "2001:db8::/48"], True), (["sip.example.net"], False),
+                        (["1.2.3.4 5"], False)):
+        good = copy.deepcopy(DIALIN)
+        good["sources"] = sources
+        assert (not list(v.iter_errors({"dialin": good}))) is ok, sources
     for registrar in ("sip.example.net:5061", "192.0.2.7:5160", "[2001:db8::1]:5060", "pbx.example.net"):
         good = copy.deepcopy(DIALIN)
         good["sip"]["registrar"] = registrar
@@ -464,14 +475,41 @@ def test_jigasi_env():
 # --- Firewall, Proxy, Status ------------------------------------------------
 
 def test_firewall():
-    text = render("meet.nft.j2")
-    rules = [line for line in text.splitlines() if line and not line.startswith("#")]
-    assert rules == ["add element inet host public_udp { 10000 }"]
-    text = render("meet.nft.j2", configured(dialin={}))
-    rules = [line for line in text.splitlines() if line and not line.startswith("#")]
-    assert rules == ["add element inet host public_udp { 10000 }", "add element inet host public_udp { 22000-22099 }"]
-    # kein SIP-Port, kein TCP
-    assert "public_tcp" not in text and "5060" not in text and "5061" not in text
+    # Freigaben aus exposure (30-exposure.nft von havora-core): ohne sources keine eigene Regel
+    def rules(config=None):
+        text = render("meet.nft.j2", config)
+        assert "5060" not in text and "5061" not in text and "public_" not in text
+        return [line for line in text.splitlines() if line and not line.startswith("#")]
+    assert rules() == [] and rules(configured(dialin={})) == []
+    # F11: RTP nur von den Adressen der Telefonanlage
+    assert rules(configured(dialin={"sources": ["185.88.84.0/24", "2001:db8:5::7"]})) == [
+        'add rule inet host allow ip saddr { 185.88.84.0/24 } udp dport 22000-22099 accept comment '
+        '"havora-meet: Telefonanlage"',
+        'add rule inet host allow ip6 saddr { 2001:db8:5::7 } udp dport 22000-22099 accept comment '
+        '"havora-meet: Telefonanlage"']
+
+
+def test_exposure():
+    """ADR 0042: meet.web muss öffentlich (F7), braucht SSO und TURN; Einwahl öffentlich bzw. nur
+    von der Telefonanlage (F11)."""
+    assert META["hostnames"] == []
+    entries = {e["id"]: e for e in META["exposure"]}
+    assert set(entries) == {"web", "dialin", "dialin-pbx"}
+    web = entries["web"]
+    assert web["class"] == "required" and web["hostnames"] == ["meet"]
+    assert web["needs"] == ["identity.sso", "turn.turn"]
+    assert web["ports"] == [{"proto": "udp", "port": "{{ config.meet.jvb.udp_port }}"}]
+    assert entries["dialin"]["class"] == "required" and entries["dialin-pbx"]["class"] == "internal"
+    assert not entries["dialin-pbx"].get("ports")
+    off, public, pbx = CONFIG, configured(dialin={}), configured(dialin={"sources": ["185.88.84.0/24"]})
+    for config, dialin, only_pbx in ((off, False, False), (public, True, False), (pbx, False, True)):
+        assert bool(condition(entries["dialin"]["when"], config)) is dialin
+        assert bool(condition(entries["dialin-pbx"]["when"], config)) is only_pbx
+    notice = next(n for n in META["notices"] if n["path"] == "meet/dialin/sources")
+    assert condition(notice["when"], public) and not condition(notice["when"], pbx)
+    assert not condition(notice["when"], off)
+    for entry in entries.values():
+        assert entry["label"]["de"] and entry["label"]["en"] and entry["reason"]["de"] and entry["reason"]["en"]
 
 
 def test_ports_do_not_collide():
@@ -485,7 +523,7 @@ def test_ports_do_not_collide():
 
 def test_proxy():
     text = render("proxy.caddy.j2")
-    assert text.count("meet.muster.de {") == 1 and "import havora-public" in text
+    assert text.count("meet.muster.de {") == 1 and "meet.muster.de {\n\timport havora-public\n" in text
     assert "@meet_xmpp path /http-bind /http-bind/* /xmpp-websocket /xmpp-websocket/*" in text
     assert "reverse_proxy 127.0.0.1:5280" in text and "reverse_proxy 127.0.0.1:8095" in text
     api = re.search(r"@meet_api path (.+)", text).group(1).split()

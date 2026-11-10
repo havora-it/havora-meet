@@ -4,7 +4,7 @@
 # direkt an Prosody, Anmeldung und PINs an meet-api, alles andere an die
 # Weboberfläche. Medien gehen über UDP an die Videobridge bzw. über TURN.
 {{ hostname('meet') }} {
-	import havora-public
+	import havora-{{ visibility('meet') }}
 	@meet_xmpp path /http-bind /http-bind/* /xmpp-websocket /xmpp-websocket/*
 	handle @meet_xmpp {
 		reverse_proxy 127.0.0.1:5280

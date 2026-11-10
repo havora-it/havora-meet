@@ -1,3 +1,18 @@
+havora-meet (0.3.0) unstable; urgency=medium
+
+  * Erreichbarkeit nach ADR 0042 (module.yaml: exposure): meet.web
+    (meet.<domain>, JVB UDP) muss öffentlich und zieht identity.sso und
+    turn.turn mit; meet.dialin (RTP-Bereich) öffentlich, solange
+    meet.dialin.sources leer ist (Hinweis in havora check).
+  * Neu meet.dialin.sources (F11): Adressen bzw. Netze der Telefonanlage;
+    gesetzt ist der RTP-Bereich nur von dort offen (Quellregel in
+    50-meet.nft, Dienst meet.dialin-pbx).
+  * Feste Freigaben in 50-meet.nft entfallen (30-exposure.nft von
+    havora-core); Caddy-Block mit visibility('meet'). Depends havora-core
+    (>= 0.120.0), havora-proxy (>= 0.24.0).
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Tue, 10 Nov 2026 23:10:00 +0100
+
 havora-meet (0.2.0) unstable; urgency=medium
 
   * Kacheln für das Dashboard unter start.<domain> (Modulvertrag portal,
