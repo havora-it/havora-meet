@@ -208,7 +208,7 @@
               "type": "object",
               "additionalProperties": false,
               "default": {},
-              "description": "UDP-Ports für die Sprache zwischen Telefonanlage und Server (öffentlich, nur mit dialin)",
+              "description": "UDP-Ports für die Sprache zwischen Telefonanlage und Server (nur mit dialin; öffentlich bzw. mit sources nur von deren Adressen)",
               "properties": {
                 "min": {
                   "type": "integer",
@@ -223,6 +223,16 @@
                   "default": 22099
                 }
               }
+            },
+            "sources": {
+              "type": "array",
+              "uniqueItems": true,
+              "default": [],
+              "items": {
+                "type": "string",
+                "pattern": "^([0-9]{1,3}(\\.[0-9]{1,3}){3}|[0-9a-fA-F:]*:[0-9a-fA-F:.]*)(/[0-9]{1,3})?$"
+              },
+              "description": "Adressen bzw. Netze (IPv4/IPv6, CIDR), von denen die Telefonanlage Sprache (RTP) sendet (ADR 0042 F11), z. B. die Medienserver von peoplefone bzw. die Adresse der pascom-Instanz. Gesetzt: Der RTP-Bereich ist nur von diesen Adressen offen. Leer: aus dem Internet offen wie bisher, Hinweis in havora check"
             }
           },
           "if": {

@@ -24,8 +24,42 @@ datasets:
   - name: meet
 # identity: Authelia als OIDC-Anbieter; proxy: meet.<domain> und TLS
 requires: [host, identity, proxy]
-# meet.<domain>, übersteuerbar mit domain.hostnames
-hostnames: [meet]
+# meet.<domain>, übersteuerbar mit domain.hostnames; Name und Ports nur
+# unter exposure (ADR 0042, havora-core >= 0.120.0)
+hostnames: []
+exposure:
+  # Externe Gäste (F7): immer öffentlich; Eröffner melden sich per SSO an,
+  # Medien über die Videobridge bzw. TURN (F6: SSO mit meet öffentlich)
+  - id: web
+    class: required
+    hostnames: [meet]
+    ports:
+      - {proto: udp, port: "{{ config.meet.jvb.udp_port }}"}
+    needs: [identity.sso, turn.turn]
+    label: {de: Videokonferenz, en: Video conferencing}
+    reason:
+      de: Externe Gäste nehmen ohne VPN teil; Eröffner melden sich per SSO an.
+      en: External guests join without VPN; hosts sign in via SSO.
+  # Telefoneinwahl ohne meet.dialin.sources: Sprache (RTP) aus dem Internet
+  - id: dialin
+    class: required
+    when: "config.meet.dialin.enabled and not config.meet.dialin.sources"
+    ports:
+      - {proto: udp, port: "{{ config.meet.dialin.rtp_ports.min }}-{{ config.meet.dialin.rtp_ports.max }}"}
+    label: {de: Telefoneinwahl (Sprache), en: Phone dial-in (audio)}
+    reason:
+      de: Die Telefonanlage sendet die Sprache; ohne meet.dialin.sources von jeder Adresse.
+      en: The phone system sends the audio; without meet.dialin.sources from any address.
+  # Mit meet.dialin.sources (F11): RTP nur von den Adressen der
+  # Telefonanlage, Quellregel in meet.nft; der Bereich steht in keiner Menge
+  # public_*/internal_*
+  - id: dialin-pbx
+    class: internal
+    when: "config.meet.dialin.enabled and config.meet.dialin.sources"
+    label: {de: Telefoneinwahl nur von der Telefonanlage, en: Phone dial-in only from the phone system}
+    reason:
+      de: Sprache (RTP) nur von den Adressen der Telefonanlage (meet.dialin.sources), aus dem Internet sonst zu.
+      en: Audio (RTP) only from the phone system's addresses (meet.dialin.sources), otherwise closed to the internet.
 oidc_clients:
   # meet-api meldet Konferenz-Eröffner bei Authelia an (vertraulich, PKCE)
   - id: meet
@@ -56,6 +90,13 @@ notices:
       ohne havora-turn: Teilnehmer, die die Videobridge weder per UDP
       erreichen noch über TURN/TLS auf 443 ausweichen können (Firmennetze,
       die nur 443 erlauben), kommen in Konferenzen ohne Bild und Ton
+  - when: "config.meet.dialin.enabled and not config.meet.dialin.sources"
+    path: meet/dialin/sources
+    level: info
+    message: >-
+      Telefoneinwahl: Der RTP-Bereich ist aus dem Internet offen. Mit
+      meet.dialin.sources (Adressen der Telefonanlage bzw. ihrer
+      Medienserver) nur von dort (ADR 0042)
   - when: "config.meet.dialin.enabled"
     path: meet/dialin
     level: info
@@ -250,7 +291,8 @@ files:
     dest: /etc/havora/proxy.d/meet.caddy
     check: [/usr/sbin/havora-proxy, check]
     reload: [havora-proxy-reload.service]
-  # Videobridge (UDP), mit dialin die Sprache von der Telefonanlage (RTP)
+  # Freigaben aus exposure (30-exposure.nft von havora-core); hier nur die
+  # Quellregel der Telefonanlage (meet.dialin.sources)
   - template: meet.nft.j2
     dest: /etc/havora/firewall.d/50-meet.nft
     check: [nft, -c, -f, /usr/share/havora-firewall/host.nft]

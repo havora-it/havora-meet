@@ -69,7 +69,7 @@ Anrufer ──► Telefonanlage des Kunden ──(SIP, Nebenstelle 4977)──�
 - **SRTP (`meet.dialin.srtp`, nur mit TLS):** `optional` (Standard) bietet SDES-SRTP an und nimmt es, wenn die Anlage es kann, sonst unverschlüsselte Sprache; `required` lehnt Gespräche ohne SRTP ab (Schema verlangt dafür `transport: tls`). Ohne TLS kein SRTP, die Schlüssel stünden sonst im Klartext in der Signalisierung. `havora status` zeigt den Transport und wie viele laufende Gespräche verschlüsselte Sprache haben (Einzelheiten in `--json`) (Kanalvariable `HAVORA_SRTP` aus `CHANNEL(rtp,secure)`, steht auch im Journal).
 - **Warum Asterisk vor Jigasi:** Jigasi selbst fragt keine PIN ab, es nimmt den Raum nur aus einer SIP-Kopfzeile (`X-Room-Name`) oder einem festen Standardraum (geprüft im Quelltext, `SipGatewaySession.WaitForJvbRoomNameThread`). Die Telefonanlagen der Kunden (peoplefone, pascom) setzen solche Kopfzeilen nicht. Asterisk übernimmt deshalb Anmeldung, Ansage, PIN und Weiterreichen; Jigasi meldet sich nur lokal bei Asterisk an (`127.0.0.1:5065`). Festgehalten im Nachtrag 2026-11-01 zu ADR 0026.
 - **PINs** (Jitsi „conference mapper“): meet-api vergibt beim ersten Abruf einer Konferenz eine zufällige 8-stellige PIN (`/havora-dialin/conference?conference=<raum>@muc.meet.jitsi`), Jitsi Meet zeigt sie mit den Nummern aus `meet.dialin.numbers` (`/havora-dialin/numbers`) im Einladungsdialog. Die Rückrichtung PIN → Raum gibt es nur intern auf `127.0.0.1:8099` für Asterisk, sonst ließen sich Räume per PIN erraten. Drei Versuche je Anruf; eine PIN verfällt nach 90 Tagen ohne Nutzung. Auf dem Server: `havora-meet pin <raum>`.
-- **Sprache:** RTP von der Telefonanlage an Asterisk über **UDP 22000–22099** (`meet.dialin.rtp_ports`, öffentlich), zwischen Asterisk und Jigasi lokal (Jigasi UDP 22100–22199, nicht öffentlich). Keine Überschneidung mit TURN (20000–21999), LiveKit (7881/7882), coturn (3478/5349) und der Videobridge (10000).
+- **Sprache:** RTP von der Telefonanlage an Asterisk über **UDP 22000–22099** (`meet.dialin.rtp_ports`; mit `meet.dialin.sources` nur von diesen Adressen, sonst öffentlich, siehe „Erreichbarkeit“), zwischen Asterisk und Jigasi lokal (Jigasi UDP 22100–22199, nicht öffentlich). Keine Überschneidung mit TURN (20000–21999), LiveKit (7881/7882), coturn (3478/5349) und der Videobridge (10000).
 - **Ansagen** de/en, vorerst mit espeak-ng im Image erzeugt (`freehold-images/asterisk/prompts.txt`). Austauschbar ohne neues Image: eigene Dateien unter `/srv/hv/meet/ansagen/<sprache>/<name>.wav` (Home von `hv-meet`, WAV 8 kHz, 16 Bit, mono; z. B. `sox eingabe.mp3 -r 8000 -c 1 -b 16 enter-pin.wav`) gehen den eingebauten vor, Namen `enter-pin`, `invalid-pin`, `connecting`, `unavailable`, `goodbye`. Wirksam ab dem nächsten Anruf.
 - **Keine Wahl nach außen:** Jigasi kann aus der Konferenz heraus nicht telefonieren (Kontext `from-jigasi` legt auf, kein `dialOutAuthUrl`) – keine Gebührenfallen über die Telefonanlage.
 - **E2EE:** Jitsi verschlüsselt Konferenzen nur Ende-zu-Ende, wenn alle Teilnehmer es können. Jigasi kann es nicht: Sobald jemand per Telefon teilnimmt, ist die Konferenz **nicht** Ende-zu-Ende-verschlüsselt (Transport bleibt verschlüsselt: DTLS-SRTP zur Videobridge; zur Telefonanlage Signalisierung per TLS, Sprache nur, wenn SRTP zustande kommt). `havora validate` weist darauf hin. Für reine Telefonkonferenzen ist der Konferenzraum der Telefonanlage einfacher (ADR 0026).
@@ -81,7 +81,12 @@ Mit havora-turn gibt Prosody über XEP-0215 (`mod_external_services`) zeitlich b
 
 ## Sicherheit
 
-- Öffentlich nur UDP 10000 (Videobridge) und mit Telefoneinwahl UDP 22000–22099; alles andere über havora-proxy (443) bzw. nur `127.0.0.1`. Die Edge-Dienste (Videobridge, Asterisk, Jigasi) laufen mit `Network=host`, damit die Kette `input` gilt; ihre übrigen Ports (Asterisk 5062/5063, Jigasi 5070/8788, Videobridge 8097) sind von außen gesperrt bzw. nur an `127.0.0.1` gebunden.
+- **Erreichbarkeit (ADR 0042, ab 0.3.0, havora-core ≥ 0.120.0, havora-proxy ≥ 0.24.0):** `module.yaml: exposure`, Überblick mit `havora exposure list`.
+  - `meet.web` (`meet.<domain>`, UDP 10000): **muss öffentlich** (externe Gäste, F7). Braucht `identity.sso` (Eröffner melden sich an) und `turn.turn`; beide werden mit meet öffentlich (F6).
+  - `meet.dialin` (RTP-Bereich): muss öffentlich, solange `meet.dialin.sources` leer ist; `havora check` weist darauf hin.
+  - `meet.dialin-pbx`: Mit `meet.dialin.sources` (Adressen bzw. Netze der Telefonanlage oder ihrer Medienserver, F11) ist der RTP-Bereich nur von dort offen (Regel „havora-meet: Telefonanlage“ in `50-meet.nft`), aus dem Internet sonst zu; Klasse „nur intern“, weil der Bereich in keiner Menge `public_*` steht.
+  - Die Ports trägt havora-core aus `exposure` in `30-exposure.nft` ein; `50-meet.nft` enthält nur noch die Quellregel.
+- Öffentlich nur UDP 10000 (Videobridge) und mit Telefoneinwahl UDP 22000–22099 (bzw. nur von `meet.dialin.sources`); alles andere über havora-proxy (443) bzw. nur `127.0.0.1`. Die Edge-Dienste (Videobridge, Asterisk, Jigasi) laufen mit `Network=host`, damit die Kette `input` gilt; ihre übrigen Ports (Asterisk 5062/5063, Jigasi 5070/8788, Videobridge 8097) sind von außen gesperrt bzw. nur an `127.0.0.1` gebunden.
 - Alle Container read-only, `NoNewPrivileges`, keine Capabilities, Healthcheck mit `Notify=healthy`, `HealthOnFailure=kill`, Speichergrenzen (Java-Heap fest unter `MemoryMax`).
 - Konferenzen nur mit JWT; Anmeldung an der Hauptdomain ohne bzw. mit falsch signiertem JWT abgewiesen (E2E). Jigasi meldet sich mit eigenem Passwort lokal an, Asterisk lässt es nur von `127.0.0.1` zu.
 
@@ -122,6 +127,7 @@ meet:
       transport: tls                   # tls (Zertifikat wird geprüft) | tcp | udp
     srtp: optional                     # optional | required (nur mit tls)
     rtp_ports: {min: 22000, max: 22099}
+    sources: [185.88.84.0/24]          # Adressen der Telefonanlage (RTP nur von dort); leer: aus dem Internet
 ```
 
 ## Tests
