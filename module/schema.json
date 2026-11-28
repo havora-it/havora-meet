@@ -42,6 +42,7 @@
           }
         },
         "guests": {
+          "description": "Gäste ohne Konto in Konferenzen",
           "type": "object",
           "additionalProperties": false,
           "default": {},
@@ -211,12 +212,14 @@
               "description": "UDP-Ports für die Sprache zwischen Telefonanlage und Server (nur mit dialin; öffentlich bzw. mit sources nur von deren Adressen)",
               "properties": {
                 "min": {
+                  "description": "Erster UDP-Port für die Medien der Telefoneinwahl (öffnet havora-firewall)",
                   "type": "integer",
                   "minimum": 1024,
                   "maximum": 65534,
                   "default": 22000
                 },
                 "max": {
+                  "description": "Letzter UDP-Port für die Medien der Telefoneinwahl; größer als min",
                   "type": "integer",
                   "minimum": 1025,
                   "maximum": 65535,
