@@ -1,7 +1,3 @@
 #!/usr/bin/make -f
 %:
 	dh $@
-
-# Units aktiviert havora apply (module.yaml: enable), nicht das Paket
-override_dh_installsystemd:
-	dh_installsystemd --name=havora-meet-groups --no-enable --no-start --no-stop-on-upgrade havora-meet-groups.service havora-meet-groups.timer

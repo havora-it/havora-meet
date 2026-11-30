@@ -1,121 +1,18 @@
 #!/usr/bin/python3
 """havora-meet: Werkzeug des Moduls meet (Videokonferenz) auf dem Host.
 
-  havora-meet groups [--wait <sek>]
-                            AD-Gruppen aus meet.access.user_groups anlegen,
-                            falls sie fehlen (havora-meet-groups.service);
-                            --wait: so lange auf den Samba-DC warten (erste
-                            Einrichtung: Samba startet bzw. provisioniert noch);
-                            Nutzer aus der Antwortdatei kommen einmalig in
-                            die erste Gruppe (nur hinzufügen, nie entfernen;
-                            vermerkt in /var/lib/havora-meet/groups-state.json)
   havora-meet pin <raum>    Konferenz-PIN eines Raums anzeigen bzw. anlegen
                             (Telefoneinwahl), z. B. für Einladungen
+
+Die AD-Gruppen aus meet.access.user_groups legt seit 0.4.0 havora-identity
+an (module.yaml: directory, ADR 0052); havora-meet groups entfällt.
 """
 import json
-import os
-import subprocess
 import sys
-import time
 import urllib.parse
 import urllib.request
 
-GROUPS = "/etc/havora/meet-groups.json"
-SAMBA_EXEC = "/usr/sbin/havora-samba-exec"
 API = "http://127.0.0.1:8096"
-STATE = "/var/lib/havora-meet/groups-state.json"
-
-
-def samba_ready():
-    out = subprocess.run([SAMBA_EXEC, "samba-tool", "group", "list"], capture_output=True, text=True, timeout=120,
-                         stdin=subprocess.DEVNULL)
-    return out.returncode == 0
-
-
-def groups(wait=0):
-    with open(GROUPS) as f:
-        cfg = json.load(f)
-    end = time.time() + wait
-    while not samba_ready():
-        if time.time() >= end:
-            print("FEHLER Samba-DC nicht bereit (samba-tool group list)", file=sys.stderr)
-            return 1
-        time.sleep(10)
-    created = []
-    for name in cfg["groups"]:
-        out = subprocess.run([SAMBA_EXEC, "samba-tool", "group", "show", name], capture_output=True, text=True,
-                             timeout=120, stdin=subprocess.DEVNULL)
-        if out.returncode == 0:
-            continue
-        add = subprocess.run([SAMBA_EXEC, "samba-tool", "group", "add", name, f"--description={cfg['description']}"],
-                             capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
-        if add.returncode != 0:
-            print(f"FEHLER Gruppe {name}: {(add.stderr or add.stdout).strip()[:300]}", file=sys.stderr)
-            return 1
-        created.append(name)
-    print(f"Gruppen angelegt: {', '.join(created)}" if created else
-          f"Gruppen vorhanden: {', '.join(cfg['groups'])}")
-    return add_members(cfg["groups"][0], cfg.get("members", []))
-
-
-def samba(*args):
-    return subprocess.run([SAMBA_EXEC, "samba-tool", *args], capture_output=True, text=True, timeout=120,
-                          stdin=subprocess.DEVNULL)
-
-
-def created_at(user):
-    """whenCreated des AD-Kontos, None, wenn es (noch) nicht existiert."""
-    out = samba("user", "show", user, "--attributes=whenCreated")
-    if out.returncode != 0:
-        return None
-    for line in out.stdout.splitlines():
-        if line.startswith("whenCreated:"):
-            return line.split(":", 1)[1].strip()
-    return ""
-
-
-def add_members(group, users, state_file=STATE):
-    """Nutzer aus der Antwortdatei einmalig in die Gruppe aufnehmen (wie havora-chat).
-
-    Je AD-Konto (Name und whenCreated) nur einmal: Nimmt ein Admin es
-    später heraus, bleibt es draußen. Entfernt wird nie. Fehlt das
-    AD-Konto noch, folgt die Aufnahme beim nächsten Lauf.
-    """
-    try:
-        with open(state_file) as f:
-            state = json.load(f)
-    except FileNotFoundError:
-        state = {}
-    done = set(state.get("answer_users_added", []))
-    out = samba("group", "listmembers", group)
-    if out.returncode != 0:
-        print(f"FEHLER Mitglieder von {group}: {(out.stderr or out.stdout).strip()[:300]}", file=sys.stderr)
-        return 1
-    present = {line.strip().lower() for line in out.stdout.splitlines() if line.strip()}
-    added, rc = [], 0
-    for user in users:
-        when = created_at(user)
-        if when is None:
-            continue
-        subj = f"{user.lower()}|{when}"
-        if subj in done:
-            continue
-        if user.lower() not in present:
-            add = samba("group", "addmembers", group, user)
-            if add.returncode != 0:
-                print(f"FEHLER {user} in {group}: {(add.stderr or add.stdout).strip()[:300]}", file=sys.stderr)
-                rc = 1
-                continue
-            added.append(user)
-        done.add(subj)
-    state["answer_users_added"] = sorted(done)
-    tmp = state_file + ".neu"
-    with open(tmp, "w") as f:
-        json.dump(state, f, indent=2)
-    os.replace(tmp, state_file)
-    if added:
-        print(f"In {group} aufgenommen (einmalig; nimmt ein Admin sie heraus, bleiben sie draußen): {', '.join(added)}")
-    return rc
 
 
 def pin(room):
@@ -133,10 +30,6 @@ def pin(room):
 
 
 def main(argv):
-    if len(argv) == 2 and argv[1] == "groups":
-        return groups()
-    if len(argv) == 4 and argv[1] == "groups" and argv[2] == "--wait" and argv[3].isdigit():
-        return groups(int(argv[3]))
     if len(argv) == 3 and argv[1] == "pin":
         return pin(argv[2])
     print(__doc__.strip(), file=sys.stderr)

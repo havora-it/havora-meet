@@ -1,3 +1,17 @@
+havora-meet (0.4.0) unstable; urgency=medium
+
+  * AD-Gruppen per directory in module.yaml (ADR 0052 Schritt 6):
+    meet.access.user_groups (kind access, Startmitglieder einmalig alle
+    Nutzer der Antwortdatei) legt havora-identity in OU=Groups,OU=Havora
+    an. Bestehende Gruppen bleiben, wo sie sind, und werden ohne neue
+    Mitglieder übernommen.
+  * Entfallen: havora-meet groups, havora-meet-groups.timer und .service,
+    /etc/havora/meet-groups.json. preinst/postinst halten den Timer beim
+    Update an und entfernen seine Aktivierung.
+  * Depends: havora-core (>= 0.165.0), havora-identity (>= 0.55.0).
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Mon, 30 Nov 2026 18:00:00 +0100
+
 havora-meet (0.3.1) unstable; urgency=medium
 
   * Schema: 3 Felder ohne description beschrieben (Feldreferenz im
