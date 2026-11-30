@@ -40,11 +40,10 @@ for q in meta["quadlets"]:
 PY
 test -x $m/bin/status && test -x $m/bin/meet-api
 python3 -I $m/bin/meet-api 2>&1 | grep -q 'meet-api serve'
-test -f /usr/lib/systemd/system/havora-meet-groups.service && test -f /usr/lib/systemd/system/havora-meet-groups.timer
-systemd-analyze verify /usr/lib/systemd/system/havora-meet-groups.service /usr/lib/systemd/system/havora-meet-groups.timer
-# Units aktiviert havora apply, nicht das Paket
-test ! -e /etc/systemd/system/timers.target.wants/havora-meet-groups.timer
+# Ab 0.4.0 legt havora-identity die AD-Gruppen an (module.yaml: directory)
+test ! -e /usr/lib/systemd/system/havora-meet-groups.service
+test ! -e /usr/lib/systemd/system/havora-meet-groups.timer
 test -x /usr/sbin/havora-meet
 test -f /usr/share/man/man8/havora-meet.8.gz
-havora-meet 2>&1 | grep -q groups
+havora-meet 2>&1 | grep -q 'havora-meet pin'
 echo "Installationstest OK"

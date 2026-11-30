@@ -533,17 +533,12 @@ def test_proxy():
     assert "8099" not in rules and "/room" not in rules
 
 
-def test_status_env_and_groups():
+def test_status_env():
     e = envfile(render("status.env.j2"))
     assert e == {"MEET_HOST": "meet.muster.de", "JVB_PORT": "10000", "DIALIN": "0"}
     e = envfile(render("status.env.j2", configured(dialin={})))
     assert e["DIALIN"] == "1" and e["SIP_USER"] == "4977" and e["SIP_REGISTRAR"] == "sip.example.net"
     assert e["SIP_TRANSPORT"] == "tls" and e["SRTP"] == "optional"
-    g = json.loads(render("groups.json.j2"))
-    assert g["groups"] == ["havora-meet-users"] and g["members"] == ["anna.muster", "bert"]
-    c = configured()
-    del c["users"]
-    assert json.loads(render("groups.json.j2", c))["members"] == []
 
 
 def test_acquis():
@@ -619,40 +614,14 @@ def test_status_one_line(st, tmp_path, monkeypatch, capsys):
     assert capsys.readouterr().out == '3 "Telefoneinwahl" - nicht prüfbar: Fehler zweite Zeile\n'
 
 
-def test_groups_answer_users_once(tmp_path, monkeypatch):
-    """Nutzer aus der Antwortdatei einmalig aufnehmen, nie entfernen (wie havora-chat)."""
-    hm = load_script(ROOT / "sbin" / "havora-meet", "havora_meet_tool")
-    ad = {"members": {"bert"}, "users": {"anna": "20261101120000.0Z", "bert": "20261101120001.0Z"}}
-    calls = []
-
-    class R:
-        def __init__(self, rc, out=""):
-            self.returncode, self.stdout, self.stderr = rc, out, ""
-
-    def samba(*args):
-        calls.append(args)
-        if args[:2] == ("group", "listmembers"):
-            return R(0, "".join(m + "\n" for m in sorted(ad["members"])))
-        if args[:2] == ("user", "show"):
-            when = ad["users"].get(args[2])
-            return R(0, f"dn: CN={args[2]}\nwhenCreated: {when}\n") if when else R(255)
-        if args[:2] == ("group", "addmembers"):
-            ad["members"].add(args[3])
-            return R(0)
-        raise AssertionError(args)
-
-    monkeypatch.setattr(hm, "samba", samba)
-    state = str(tmp_path / "state.json")
-    assert hm.add_members("havora-meet-users", ["anna", "bert", "carla"], state) == 0
-    assert ad["members"] == {"anna", "bert"}
-    assert sorted(json.load(open(state))["answer_users_added"]) == ["anna|20261101120000.0Z", "bert|20261101120001.0Z"]
-    # Admin nimmt anna heraus: bleibt draußen; carla bekommt ihr Konto: kommt hinein
-    ad["members"].discard("anna")
-    ad["users"]["carla"] = "20261101130000.0Z"
-    assert hm.add_members("havora-meet-users", ["anna", "bert", "carla"], state) == 0
-    assert ad["members"] == {"bert", "carla"}
-    # anna gelöscht und neu angelegt: gilt als neu
-    ad["users"]["anna"] = "20261102090000.0Z"
-    assert hm.add_members("havora-meet-users", ["anna"], state) == 0
-    assert "anna" in ad["members"]
-    assert not [c for c in calls if c[:2] == ("group", "removemembers")]
+def test_directory_groups():
+    """AD-Gruppen legt havora-identity an (ADR 0052), kein eigener Timer mehr."""
+    (group,) = META["directory"]["groups"]
+    assert group["name"] == {"config": "meet.access.user_groups"}
+    assert group["kind"] == "access" and group["initial_members"] == "all_users"
+    assert group["description"].startswith("Havora: ")
+    assert "havora-meet-groups.timer" not in META.get("enable", [])
+    assert not any("groups" in f["template"] for f in META["files"])
+    assert not (ROOT / "debian" / "havora-meet.havora-meet-groups.timer").exists()
+    control = (ROOT / "debian" / "control").read_text()
+    assert "havora-core (>= 0.165.0)" in control and "havora-identity (>= 0.55.0)" in control

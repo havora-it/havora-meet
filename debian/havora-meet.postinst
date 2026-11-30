@@ -1,0 +1,17 @@
+#!/bin/sh
+# Übergang ab havora-meet 0.4.0: Die AD-Gruppen legt havora-identity an
+# (module.yaml: directory, ADR 0052). Reste von havora-meet-groups
+# entfernen: Aktivierung des Timers (havora apply), Zustand von
+# deb-systemd-helper und die Liste /etc/havora/meet-groups.json. Der
+# alte Vermerk /var/lib/havora-meet/groups-state.json bleibt liegen.
+set -e
+if [ "$1" = configure ] && [ -n "$2" ] && dpkg --compare-versions "$2" lt 0.4.0~; then
+	deb-systemd-helper purge havora-meet-groups.timer \
+		havora-meet-groups.service >/dev/null 2>&1 || true
+	rm -f /etc/systemd/system/timers.target.wants/havora-meet-groups.timer
+	rm -f /etc/havora/meet-groups.json
+fi
+
+#DEBHELPER#
+
+exit 0

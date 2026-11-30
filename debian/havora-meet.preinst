@@ -1,0 +1,14 @@
+#!/bin/sh
+# Übergang ab havora-meet 0.4.0: Die AD-Gruppen legt havora-identity an
+# (module.yaml: directory, ADR 0052). havora-meet-groups.timer und
+# .service entfallen; vor dem Entfernen der Unit-Dateien anhalten.
+set -e
+if [ "$1" = upgrade ] && dpkg --compare-versions "$2" lt 0.4.0~ &&
+	[ -d /run/systemd/system ]; then
+	deb-systemd-invoke stop havora-meet-groups.timer \
+		havora-meet-groups.service >/dev/null 2>&1 || true
+fi
+
+#DEBHELPER#
+
+exit 0

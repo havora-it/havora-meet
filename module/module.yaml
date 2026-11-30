@@ -60,6 +60,16 @@ exposure:
     reason:
       de: Sprache (RTP) nur von den Adressen der Telefonanlage (meet.dialin.sources), aus dem Internet sonst zu.
       en: Audio (RTP) only from the phone system's addresses (meet.dialin.sources), otherwise closed to the internet.
+# AD-Gruppen (ADR 0052, havora-core >= 0.165.0): legt havora-identity
+# (>= 0.55.0) in OU=Groups,OU=Havora an. Nutzer aus der Antwortdatei kommen
+# einmalig in die erste Gruppe aus meet.access.user_groups (bis 0.3.x
+# havora-meet-groups.timer); wer herausgenommen wird, bleibt draußen
+directory:
+  groups:
+    - name: {config: meet.access.user_groups}
+      kind: access
+      description: "Havora: darf Videokonferenzen eröffnen (havora-meet)"
+      initial_members: all_users
 oidc_clients:
   # meet-api meldet Konferenz-Eröffner bei Authelia an (vertraulich, PKCE)
   - id: meet
@@ -274,14 +284,6 @@ files:
     when: "config.meet.dialin.enabled"
     reload: [havora-meet-sip.service]
     restart: true
-  # AD-Gruppen aus meet.access.user_groups anlegen, falls sie fehlen
-  # (havora-meet-groups.service als root, ausgelöst vom Timer)
-  # Neue Liste: Timer neu starten (nächster Lauf nach 1 min); den Dienst
-  # selbst nicht, er wartet ggf. auf Samba und hielte apply auf
-  - template: groups.json.j2
-    dest: /etc/havora/meet-groups.json
-    reload: [havora-meet-groups.timer]
-    restart: true
   # Adressen und Schalter für bin/status (ohne Secrets)
   - template: status.env.j2
     dest: "{{ home }}/status.env"
@@ -315,7 +317,3 @@ quadlets:
     when: "config.meet.dialin.enabled"
   - file: havora-meet-jigasi.container
     when: "config.meet.dialin.enabled"
-enable:
-  # AD-Gruppen: erster Lauf 1 min nach apply (Samba startet dort erst nach
-  # den Units), dann stündlich
-  - havora-meet-groups.timer
