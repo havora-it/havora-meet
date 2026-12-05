@@ -68,7 +68,7 @@ proxy:
   acme:
     ca: custom
     url: https://127.0.0.1:14000/dir
-    resolvers: ["127.0.1.53:53"]
-    rfc2136: {server: "127.0.1.53:53", key_name: havora}
+    resolvers: ["127.0.2.53:53"]
+    rfc2136: {server: "127.0.2.53:53", key_name: havora}
     ca_root: |
 __PEBBLE_TLS__
