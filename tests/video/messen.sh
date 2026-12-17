@@ -18,7 +18,8 @@
 #   Teilnehmer (keine Lobby).
 #
 # Umgebung: BUILD (11509-2), VIDEO (Y4M, Standard $WORK/1080p.y4m, wird
-# erzeugt), WORK (/var/tmp/havora-video), NETEM ("delay 10ms": 20 ms RTT)
+# erzeugt), WORK (/var/tmp/havora-video), NETEM ("delay 10ms": 20 ms RTT),
+# PREJOIN (false; true wie in havora: Vorschaltseite, messung.py klickt)
 # Ergebnis: $WORK/<name>.txt (MESSUNG-Zeilen und Tabelle), $WORK/<name>.json
 set -eu
 mode=$1
@@ -98,7 +99,7 @@ common="-e TZ=UTC -e PUBLIC_URL=http://localhost:8000 -e XMPP_DOMAIN=meet.jitsi 
 		-e VIDEOBRIDGE_MAX_MEMORY=768m -v "$conf/custom-jvb.conf:/config/custom-jvb.conf:ro" \
 		"ghcr.io/jitsi/jvb:stable-$BUILD" >/dev/null
 	podman run -d --pod "$pod" --name "$pod-web" $common -e DISABLE_HTTPS=1 -e HTTP_PORT=8000 \
-		-e XMPP_BOSH_URL_BASE=http://127.0.0.1:5280 -e ENABLE_XMPP_WEBSOCKET=0 -e ENABLE_PREJOIN_PAGE=false \
+		-e XMPP_BOSH_URL_BASE=http://127.0.0.1:5280 -e ENABLE_XMPP_WEBSOCKET=0 -e ENABLE_PREJOIN_PAGE=${PREJOIN:-false} \
 		-e ENABLE_WELCOME_PAGE=false -e ENABLE_THIRD_PARTY_REQUESTS=false \
 		-v "$WORK/custom-config.js:/config/custom-config.js:ro" "ghcr.io/jitsi/web:stable-$BUILD" >/dev/null
 }
