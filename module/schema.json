@@ -62,6 +62,27 @@
           "default": "always",
           "description": "always: jeder Raum hat eine Lobby, auch solange er leer ist. Gäste (und Telefonteilnehmer) warten dort, bis jemand mit Konto (Moderation) sie hereinlässt; wer per SSO kommt, betritt den Raum direkt. Die Moderation kann die Lobby je Raum ausschalten. off: keine Lobby; Gäste warten, bis jemand mit Konto die Konferenz eröffnet, und kommen dann ohne Rückfrage herein (Moderation kann die Lobby von Hand einschalten)"
         },
+        "video": {
+          "type": "object",
+          "additionalProperties": false,
+          "default": {},
+          "description": "Bildqualität der Kameras und Anlauf (Jitsi): Codec VP8 zuerst, Bühnenbild sofort in voller Auflösung, sobald die Bandbreite reicht. Bandbreite je Teilnehmer und am Server: Handbuch, Abschnitt Videokonferenz",
+          "properties": {
+            "max_height": {
+              "enum": [
+                720,
+                1080
+              ],
+              "default": 1080,
+              "description": "Höchste Kameraauflösung in Pixeln Höhe. 1080 (Full HD, Standard): Senden bis etwa 3,7 Mbit/s je Teilnehmer (Ebenen 180p, 360p, 1080p); Bild auf der Bühne und große Kacheln in 1080p, Kacheln unter 360 px und Fenster unter etwa 720 px Bildhöhe in 360p. 720 (HD): Senden bis etwa 2,2 Mbit/s (Ebenen 180p, 360p, 720p), für schwache Anschlüsse bzw. viele Teilnehmer"
+            },
+            "p2p": {
+              "type": "boolean",
+              "default": false,
+              "description": "Zu zweit direkt zwischen den Browsern (Peer-to-Peer) statt über die Videobridge. false (Standard): kein Verbindungswechsel beim zweiten Teilnehmer, das Bild wird schneller scharf; Medien laufen immer über den Server. true: entlastet den Server-Uplink bei Gesprächen zu zweit, die Bandbreitenschätzung beginnt nach dem Wechsel neu"
+            }
+          }
+        },
         "jvb": {
           "type": "object",
           "additionalProperties": false,

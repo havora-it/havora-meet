@@ -16,3 +16,43 @@ config.dialOutCodesUrl = undefined;
 {%- if config.turn is not defined %}
 config.p2p.stunServers = [];
 {%- endif %}
+{#- Bildqualität (meet.video): Vorgaben von docker-jitsi-meet sind AV1 mit SVC
+    zuerst, P2P zu zweit, Kamera höchstens 720p, Kacheln ab 360 px nur 360p.
+    Optionsnamen geprüft gegen jitsi-meet/lib-jitsi-meet der Linie 11248
+    und 11509 (StandardVideoQualitySettings, TPCUtils, video-quality). #}
+{%- set h = config.meet.video.max_height %}
+{%- set w = {720: 1280, 1080: 1920}[h] %}
+// Bildqualität (meet.video): Kamera bis {{ h }}p, schneller Anlauf
+config.resolution = {{ h }};
+config.constraints.video.height = { ideal: {{ h }}, max: {{ h }}, min: 180 };
+config.constraints.video.width = { ideal: {{ w }}, max: {{ w }}, min: 320 };
+// VP8 zuerst: Simulcast mit getrennten Ebenen, wenig CPU, von allen Browsern
+// in Hardware oder schnell in Software kodiert; AV1 (SVC) zuletzt, weil
+// libwebrtc es in Software kodiert und bei CPU-Last die Auflösung senkt
+config.videoQuality.codecPreferenceOrder = ['VP8', 'VP9', 'H264', 'AV1'];
+config.videoQuality.mobileCodecPreferenceOrder = ['VP8', 'VP9', 'H264', 'AV1'];
+// Höchstbitraten je Ebene (bit/s); fullHd gilt für die 1080p-Ebene,
+// ssHigh für die Bildschirmfreigabe (5 fps, scharfer Text)
+config.videoQuality.vp8 = { maxBitratesVideo: { low: 200000, standard: 500000, high: 1500000, fullHd: 3000000, ssHigh: 4000000 } };
+config.videoQuality.vp9 = { maxBitratesVideo: { low: 100000, standard: 300000, high: 1200000, fullHd: 2500000, ssHigh: 4000000 } };
+config.videoQuality.h264 = { maxBitratesVideo: { low: 400000, standard: 800000, high: 2000000, fullHd: 4000000, ssHigh: 4000000 } };
+config.videoQuality.av1 = { maxBitratesVideo: { low: 100000, standard: 300000, high: 1000000, fullHd: 2000000, ssHigh: 4000000 } };
+{%- if h == 1080 %}
+// Kacheln: ab 180 px Höhe die 360p-Ebene, ab 360 px die volle Ebene (bei
+// 1080p-Kamera sendet der Browser 180p, 360p und 1080p, keine 720p-Ebene)
+config.videoQuality.minHeightForQualityLvl = { 180: 'standard', 360: 'ultra' };
+{%- else %}
+// Kacheln: ab 180 px Höhe die 360p-Ebene, ab 360 px 720p
+config.videoQuality.minHeightForQualityLvl = { 180: 'standard', 360: 'high' };
+{%- endif %}
+// Volle Auflösung in der Kachelansicht bis 4 Teilnehmer (Vorgabe 2)
+config.maxFullResolutionParticipants = 4;
+{%- if config.meet.video.p2p %}
+// Zu zweit direkt (P2P); Medien laufen dann nicht über die Videobridge
+config.p2p.enabled = true;
+config.p2p.codecPreferenceOrder = ['VP8', 'VP9', 'H264', 'AV1'];
+{%- else %}
+// Kein P2P: Medien immer über die Videobridge, kein Verbindungswechsel (und
+// neuer Anlauf der Bandbreitenschätzung) beim zweiten Teilnehmer
+config.p2p.enabled = false;
+{%- endif %}
