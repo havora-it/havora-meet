@@ -15,6 +15,15 @@ havora-meet (0.6.0) unstable; urgency=medium
     (Sekunden bis 720p/1080p, Bildrate, Bitrate), lokal gegen einen
     Jitsi-Pod (messen.sh pod) und im E2E gegen die Test-VM (messen.sh
     ziel, Prüfung „zu zweit 1080p nach höchstens 30 s“).
+  * Anpassung an die Bandbreite in beiden Richtungen mit Zwischenstufe:
+    Bei 1080p-Kamera Simulcast-Ebenen 270p/540p/1080p statt 180p/360p/1080p
+    (lib-jitsi-meet setzt die Faktoren 6/3/1 fest; custom-config.js ändert
+    sie beim Setzen der Encodings auf 4/2/1), VP8-Bitraten je Ebene
+    0,25/0,9/2,5 Mbit/s. Bei knapper Bandbreite fällt das Bild jetzt von
+    1080p auf 540p statt auf 360p und steigt danach wieder auf 1080p.
+  * tests/video: Bandbreitenprofil im laufenden Gespräch (messung.py
+    --profil, tc je Teilnehmer und Richtung, Freezes, Kodierzeit); E2E
+    prüft 20 → 1,5 → 20 Mbit/s mit Zwischenstufe und Rückkehr.
 
  -- Thorsten Spille <thorsten@spille-it.de>  Thu, 17 Dec 2026 18:00:00 +0100
 

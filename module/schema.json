@@ -74,7 +74,7 @@
                 1080
               ],
               "default": 1080,
-              "description": "Höchste Kameraauflösung in Pixeln Höhe. 1080 (Full HD, Standard): Senden bis etwa 3,7 Mbit/s je Teilnehmer (Ebenen 180p, 360p, 1080p); Bild auf der Bühne und große Kacheln in 1080p, Kacheln unter 360 px und Fenster unter etwa 720 px Bildhöhe in 360p. 720 (HD): Senden bis etwa 2,2 Mbit/s (Ebenen 180p, 360p, 720p), für schwache Anschlüsse bzw. viele Teilnehmer"
+              "description": "Höchste Kameraauflösung in Pixeln Höhe. 1080 (Full HD, Standard): Senden bis etwa 3,7 Mbit/s je Teilnehmer (Ebenen 270p, 540p, 1080p); Bild auf der Bühne und große Kacheln in 1080p, Fenster unter etwa 720 px Bildhöhe in 540p, Kacheln unter 360 px in 270p; bei knapper Bandbreite 540p als Zwischenstufe. 720 (HD): Senden bis etwa 2,2 Mbit/s (Ebenen 180p, 360p, 720p), für schwache Anschlüsse bzw. viele Teilnehmer"
             },
             "p2p": {
               "type": "boolean",

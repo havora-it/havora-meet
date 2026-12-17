@@ -19,7 +19,12 @@
 #
 # Umgebung: BUILD (11509-2), VIDEO (Y4M, Standard $WORK/1080p.y4m, wird
 # erzeugt), WORK (/var/tmp/havora-video), NETEM ("delay 10ms": 20 ms RTT),
-# PREJOIN (false; true wie in havora: Vorschaltseite, messung.py klickt)
+# PREJOIN (false; true wie in havora: Vorschaltseite, messung.py klickt),
+# JVB_LOG (1: vollständiges Protokoll der Videobridge sichern), MESS_PODMAN
+# (weitere podman-run-Optionen für den Browser-Container, z. B. --cpu-shares),
+# MESS_ARGS (weitere Argumente für messung.py, z. B. Bandbreitenprofil:
+# "--profil 20,5,3,1.5,0.8,3,20 --richtung down"; im Modus ziel mit
+# "--tc ssh:root@<server>", dafür wird /root/.ssh eingebunden)
 # Ergebnis: $WORK/<name>.txt (MESSUNG-Zeilen und Tabelle), $WORK/<name>.json
 set -eu
 mode=$1
@@ -30,7 +35,7 @@ WORK=${WORK:-/var/tmp/havora-video}
 VIDEO=${VIDEO:-$WORK/1080p.y4m}
 NETEM=${NETEM:-delay 10ms}
 PW=mcr.microsoft.com/playwright/python:v1.49.1-noble
-MESS=localhost/havora-video-messung:1.49.1
+MESS=localhost/havora-video-messung:1.49.1-2
 pod=havora-video
 mkdir -p "$WORK"
 
@@ -43,7 +48,8 @@ if [ ! -s "$VIDEO" ]; then
 		-pix_fmt yuv420p -y /out/$(basename "$VIDEO")"
 fi
 if ! podman image exists "$MESS"; then
-	printf 'FROM %s\nRUN pip install --no-cache-dir --break-system-packages playwright==1.49.1\n' "$PW" |
+	# iproute2 (tc) und ssh für die Bandbreitenprofile (messung.py --profil)
+	printf 'FROM %s\nRUN apt-get update -qq && apt-get install -y -qq iproute2 openssh-client >/dev/null && rm -rf /var/lib/apt/lists/* && pip install --no-cache-dir --break-system-packages playwright==1.49.1\n' "$PW" |
 		podman build -q -t "$MESS" -f - >/dev/null
 fi
 
@@ -56,15 +62,20 @@ messung() {
 	m_name=$1 m_n=$2 m_dauer=$3 m_url=$4
 	shift 4
 	rc=0
-	timeout $((m_dauer * 3 + 300)) podman run --rm $net $aa -v "$here:/m:ro" -v "$(dirname "$VIDEO"):/v:ro" \
+	timeout $((m_dauer * 3 + 900)) podman run --rm $net $aa $CAPS $MOUNT_SSH ${MESS_PODMAN:-} -v "$here:/m:ro" -v "$(dirname "$VIDEO"):/v:ro" \
 		-v "$WORK:/out" "$MESS" python3 /m/messung.py --url "$m_url" --raum "messung$(date +%s)" \
 		--video "/v/$(basename "$VIDEO")" --teilnehmer "$m_n" --dauer "$m_dauer" --name "$m_name" \
-		--json "/out/$m_name.json" "$@" >"$WORK/$m_name.txt" 2>&1 || rc=$?
+		--json "/out/$m_name.json" "$@" $MESS_ARGS >"$WORK/$m_name.txt" 2>&1 || rc=$?
 	grep -E '^(OK|FEHLER|MESSUNG)' "$WORK/$m_name.txt" || tail -20 "$WORK/$m_name.txt"
 	return $rc
 }
 
+MESS_ARGS=${MESS_ARGS:-}
+MOUNT_SSH=
+# tc nur im eigenen Netz-Namensraum des Pods, nie im Netz des Hosts
+CAPS=
 if [ "$mode" = ziel ]; then
+	MOUNT_SSH="-v /root/.ssh:/root/.ssh:ro"
 	net="--network host --shm-size 2g"
 	# shellcheck disable=SC2086
 	messung "$3" "${4:-3}" "${5:-45}" "$1" --resolve "$2" ${JWT:+--jwt "$JWT"}
@@ -76,6 +87,7 @@ name=$2
 n=${3:-3}
 dauer=${4:-45}
 net="--pod $pod"
+CAPS="--cap-add NET_ADMIN"
 # XMPP über BOSH relativ zur Seite (http://localhost:8000; config.websocket
 # und config.bosh des Images setzen wss:// bzw. https:// voraus)
 {
@@ -118,6 +130,10 @@ podman exec "$pod-web" curl -fsS http://127.0.0.1:8000/config.js >"$WORK/$name-c
 sleep 10
 rc=0
 messung "$name" "$n" "$dauer" http://localhost:8000 || rc=$?
-podman logs "$pod-jvb" 2>&1 | grep -E 'WARNING|SEVERE' | tail -5 >"$WORK/$name-jvb.log" || true
+if [ "${JVB_LOG:-0}" = 1 ]; then
+	podman logs "$pod-jvb" >"$WORK/$name-jvb.log" 2>&1 || true
+else
+	podman logs "$pod-jvb" 2>&1 | grep -E 'WARNING|SEVERE' | tail -5 >"$WORK/$name-jvb.log" || true
+fi
 podman pod rm -f "$pod" >/dev/null
 exit $rc

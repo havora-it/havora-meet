@@ -195,6 +195,25 @@ assert not low, f"zu dritt unter 360p: {low}"
 print("OK zu zweit 1080p nach " + ", ".join(f"{s['ab_1080p_s']:.1f}" for s in two) + " s")
 PY
 }
+# Anpassung an die Bandbreite: tc auf dem Server drosselt den Empfang von B
+# (Videobridge → Browser) auf 1,5 Mbit/s und gibt ihn wieder frei. Erwartet:
+# Schritt auf eine Zwischenstufe (nicht 1080p → 270p/180p) und zurück
+video_adapt() {
+	jwt=$(sut "python3 -c 'import json; print(json.load(open(\"/root/meet-e2e.json\"))[\"jwt\"])'") || return 1
+	JWT=$jwt WORK=/var/tmp/havora-video-$vmid MESS_ARGS="--profil 20,1.5,20 --phase-s 40 --richtung down --tc ssh:root@$ip" \
+		sh "$input/video/messen.sh" ziel "https://meet.$domain" "$ip" e2e-anpassung 2 30 || return 1
+	python3 - "/var/tmp/havora-video-$vmid/e2e-anpassung.json" <<'PY'
+import json, sys
+s = json.load(open(sys.argv[1]))["profil"]["stufen"]
+voll, knapp, zurueck = s[0], s[1], s[2]
+assert voll["hoehe_ende"] >= 720, f"ohne Grenze unter 720p: {voll}"
+# Zwischenstufe: 540p (bei CPU-Last des Senders 360p), nicht die unterste Ebene
+assert 360 <= knapp["hoehe_ende"] < voll["hoehe_ende"], f"1,5 Mbit/s nicht auf Zwischenstufe: {knapp}"
+assert zurueck["hoehe_ende"] >= 720, f"nach Freigabe nicht zurück auf ≥ 720p: {zurueck}"
+print(f"OK Anpassung {voll['hoehe_ende']:g}p → {knapp['hoehe_ende']:g}p bei 1,5 Mbit/s "
+      f"({knapp['anpassung_s']} s) → {zurueck['hoehe_ende']:g}p ({zurueck['anpassung_s']} s)")
+PY
+}
 # Namespace extern nach dem Neustart neu (wie checks.sh testnetz, ohne Pebble/Knot)
 netns() {
 	sut "set -e
@@ -371,6 +390,7 @@ check "Desktop-App (Electron): Rückkehr per jitsi-meet://…?jwt=" ext sso-app 
 check "Endpunkte der Apps: config.js, external_api.js, XMPP über WebSocket" ext app-endpoints
 check "Ohne JWT bzw. mit falscher Signatur keine Anmeldung" ext no-token teamrunde
 [ "${VIDEO_MESSUNG:-1}" = 0 ] || check "Video: 3 Browser mit 1080p-Kamera, zu zweit 1080p nach höchstens 30 s" video_quality
+[ "${VIDEO_MESSUNG:-1}" = 0 ] || check "Video: Bandbreite 20 → 1,5 → 20 Mbit/s, Zwischenstufe und zurück" video_adapt
 
 echo "== Konferenz, Gast, Videobridge, TURN, Telefoneinwahl"
 check "Gast ohne Konto kommt vor dem Gastgeber: wartet in der Lobby (Raum noch leer)" guest_early teamrunde

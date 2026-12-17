@@ -369,6 +369,10 @@ def test_video_quality():
         rates = json.loads(re.sub(r"(\w+):", r'"\1":', line))
         assert set(rates) == {"low", "standard", "high", "fullHd", "ssHigh"}
         assert rates["low"] < rates["standard"] < rates["high"] < rates["fullHd"] <= rates["ssHigh"]
+    # Zwischenstufe: Simulcast 1080p/540p/270p statt 1080p/360p/180p
+    assert "S.prototype.havoraLayers = true;" in js
+    assert "e[1].scaleResolutionDownBy = 2 * f[2];" in js and "e[0].scaleResolutionDownBy = 4 * f[2];" in js
+    assert "low: 250000, standard: 900000, high: 1500000, fullHd: 2500000" in js
     conf = render("jvb/custom-jvb.conf.j2")
     assert "videobridge.cc.onstage-preferred-height-px = 1080" in conf
     assert "videobridge.cc.onstage-preferred-framerate = 30" in conf
@@ -377,6 +381,8 @@ def test_video_quality():
     assert "config.constraints.video.height = { ideal: 720, max: 720, min: 180 };" in js
     assert "config.constraints.video.width = { ideal: 1280, max: 1280, min: 320 };" in js
     assert "{ 180: 'standard', 360: 'high' }" in js
+    # 720p-Kamera: Faktoren 4/2/1 sind schon Vorgabe (180p/360p/720p)
+    assert "havoraLayers" not in js
     assert "config.p2p.enabled = true;" in js and "config.p2p.enabled = false;" not in js
     assert "videobridge.cc.onstage-preferred-height-px = 720" in render("jvb/custom-jvb.conf.j2", hd)
     v = schema_validator()

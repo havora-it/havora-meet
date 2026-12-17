@@ -30,7 +30,9 @@ Namen auf diese Adresse (Chromium --host-resolver-rules), dazu
 """
 import argparse
 import json
+import shlex
 import statistics
+import subprocess
 import sys
 import time
 import urllib.parse
@@ -62,10 +64,12 @@ async () => {
       if (s.kind !== 'video') return;
       if (s.type === 'inbound-rtp') out.push({dir: 'in', pc: i, id: s.ssrc, track: s.trackIdentifier, h: s.frameHeight || 0,
         fps: s.framesPerSecond || 0, bytes: s.bytesReceived || 0, frames: s.framesDecoded || 0,
+        freezes: s.freezeCount || 0, freeze_s: s.totalFreezesDuration || 0,
         codec: codecs[s.codecId] || '', ts: s.timestamp});
       if (s.type === 'outbound-rtp') out.push({dir: 'out', pc: i, id: s.ssrc, rid: s.rid || '',
         h: s.frameHeight || 0, fps: s.framesPerSecond || 0, bytes: s.bytesSent || 0, active: s.active,
-        codec: codecs[s.codecId] || '', ql: s.qualityLimitationReason || '', ts: s.timestamp});
+        codec: codecs[s.codecId] || '', ql: s.qualityLimitationReason || '', ts: s.timestamp,
+        enc_s: s.totalEncodeTime || 0, enc_frames: s.framesEncoded || 0, svc: s.scalabilityMode || ''});
     });
   }
   return out;
@@ -81,6 +85,20 @@ OWNERS = """
         if (tr.getType() === 'video' && tr.getTrack()) m[tr.getTrack().id] = (p.getDisplayName() || '').slice(-1);
   } catch (e) {}
   return m;
+}
+"""
+# Lokaler UDP-Port der Medienverbindung zur Videobridge (für tc-Filter)
+PORTS = """
+async () => {
+  const res = [];
+  for (const pc of (window.__pcs || [])) {
+    if (pc.connectionState !== 'connected') continue;
+    const r = await pc.getStats();
+    let pair;
+    r.forEach(s => { if (s.type === 'transport' && s.selectedCandidatePairId) pair = r.get(s.selectedCandidatePairId); });
+    if (pair) res.push({local: r.get(pair.localCandidateId).port, remote: r.get(pair.remoteCandidateId).port});
+  }
+  return res;
 }
 """
 NAMES = "ABC"
@@ -99,6 +117,14 @@ def args():
     p.add_argument("--name", default="Messung")
     p.add_argument("--breite", type=int, default=1920)
     p.add_argument("--hoehe", type=int, default=970, help="Fensterinhalt (Full-HD-Monitor mit Browserleiste)")
+    p.add_argument("--profil", help="Bandbreitenprofil in Mbit/s, z. B. 20,5,3,1.5,0.8,3,20 (nur 2 Teilnehmer)")
+    p.add_argument("--phase-s", type=int, default=25, help="Sekunden je Profilstufe")
+    p.add_argument("--richtung", choices=("down", "up"), default="down",
+                   help="down: Empfang von B drosseln (A→B), up: Senden von B drosseln (B→A)")
+    p.add_argument("--tc", default="lokal:lo",
+                   help="lokal:<dev> (tc im eigenen Netz-Namensraum) oder ssh:<ziel> (tc auf dem Server, "
+                        "Gerät zur Adresse des Browsers; nur down)")
+
     return p.parse_args()
 
 
@@ -218,6 +244,143 @@ def evaluate(samples, t0, dauer, before=frozenset()):
     return rows, {k: " ".join(sorted(v)) for k, v in senders.items()}, keys
 
 
+class Drossel:
+    """Drosselt eine Richtung eines Teilnehmers per tc (HTB, Filter auf seinen UDP-Port).
+
+    lokal:<dev>: im eigenen Netz-Namensraum (Pod: alles läuft über lo, je
+    Paket genau einmal); ssh:<ziel>: auf dem Server, Gerät der Route zum
+    Browser, nur Richtung down (Server → Browser, Zielport des Browsers).
+    """
+
+    def __init__(self, spec, port, richtung):
+        kind, _, rest = spec.partition(":")
+        self.ssh = rest if kind == "ssh" else None
+        if self.ssh:
+            if richtung != "down":
+                sys.exit("FEHLER --tc ssh: nur Richtung down")
+            # Gerät der Route zum Browser = Quelle der SSH-Verbindung
+            self.dev = self.run("ip -o route get $(echo $SSH_CLIENT | cut -d' ' -f1) | "
+                                "sed -n 's/.* dev \\([^ ]*\\).*/\\1/p'").strip()
+        else:
+            self.dev = rest or "lo"
+        match = "sport" if richtung == "up" else "dport"
+        # Standardklasse ohne Grenze; lokal 10 ms Verzögerung je Richtung (20 ms RTT)
+        delay = "" if self.ssh else f"tc qdisc replace dev {self.dev} parent 1:10 handle 10: netem delay 10ms limit 10000; "
+        self.run(f"tc qdisc del dev {self.dev} root 2>/dev/null; "
+                 f"tc qdisc replace dev {self.dev} root handle 1: htb default 10 r2q 100 && "
+                 f"tc class replace dev {self.dev} parent 1: classid 1:10 htb rate 10gbit && {delay}"
+                 f"tc class replace dev {self.dev} parent 1: classid 1:20 htb rate 1000mbit && "
+                 # Puffer wie ein Anschluss: etwa 40 Pakete (bei 0,8 Mbit/s rund 0,5 s)
+                 f"tc qdisc replace dev {self.dev} parent 1:20 handle 20: pfifo limit 40 && "
+                 f"tc filter add dev {self.dev} parent 1: protocol ip prio 1 u32 match ip protocol 17 0xff "
+                 f"match ip {match} {port} 0xffff flowid 1:20")
+
+    def run(self, cmd):
+        if self.ssh:
+            cmd = ["ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", "-o",
+                   "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR", self.ssh, cmd]
+        else:
+            cmd = ["sh", "-c", cmd]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+        if r.returncode:
+            sys.exit(f"FEHLER tc: {shlex.join(cmd)[-300:]}: {r.stderr.strip()[-300:]}")
+        return r.stdout
+
+    def rate(self, mbit):
+        kbit = int(mbit * 1000)
+        self.run(f"tc class change dev {self.dev} parent 1: classid 1:20 htb rate {kbit}kbit ceil {kbit}kbit "
+                 f"burst 15k cburst 15k")
+
+    def close(self):
+        self.run(f"tc qdisc del dev {self.dev} root")
+
+
+def profile_phase(samples, t0, key_filter):
+    """Werte einer Profilstufe für den beobachteten Strom (key_filter(recv, x) → bool)."""
+    series = []
+    for s in samples:
+        for recv, (t, stats, _own) in s.items():
+            for x in stats:
+                if x["dir"] == "in" and key_filter(recv, x):
+                    series.append((t - t0, x))
+    # bei mehreren Strömen (Neuverhandlung) den mit Daten
+    if not series:
+        return None
+    ids = {x["id"] for _, x in series}
+    if len(ids) > 1:
+        best = max(ids, key=lambda i: max(x["bytes"] for _, x in series if x["id"] == i))
+        series = [(t, x) for t, x in series if x["id"] == best]
+    end = series[-1][0]
+    tail = [(t, x) for t, x in series if t >= end - 5] or series[-3:]
+    final = statistics.median(x["h"] for _, x in tail)
+    # Anpassung: ab wann die Höhe dauerhaft (bis zum Ende) der Endhöhe entspricht
+    off = [i for i, (_, x) in enumerate(series) if x["h"] != final]
+    adapt = 0.0 if not off else (series[off[-1] + 1][0] if off[-1] + 1 < len(series) else None)
+    xa, (tb, xb) = series[0][1], series[-1]
+    tail_a = tail[0]
+    kbps = (xb["bytes"] - tail_a[1]["bytes"]) * 8 / max(tb - tail_a[0], 0.1) / 1000
+    heights = []
+    for _, x in series:
+        if not heights or heights[-1] != x["h"]:
+            heights.append(x["h"])
+    return {"hoehe_ende": final, "hoehe_min": min(x["h"] for _, x in series),
+            "fps_ende": round(statistics.median(x["fps"] for _, x in tail), 1), "kbit_s_ende": round(kbps),
+            "anpassung_s": None if adapt is None else round(adapt, 1), "stufen": heights[:8],
+            "freezes": xb["freezes"] - xa["freezes"], "freeze_s": round(xb["freeze_s"] - xa["freeze_s"], 1),
+            "codec": xb["codec"].replace("video/", "")}
+
+
+def encode_ms(samples, sender):
+    """Mittlere Kodierzeit je Bild des Senders (alle Ebenen zusammen) in ms."""
+    first, last = samples[0][sender][1], samples[-1][sender][1]
+    def tot(stats, k):
+        return sum(x.get(k, 0) for x in stats if x["dir"] == "out")
+    frames = tot(last, "enc_frames") - tot(first, "enc_frames")
+    return round((tot(last, "enc_s") - tot(first, "enc_s")) * 1000 / frames, 1) if frames else None
+
+
+def run_profile(pw, a, pages, browsers, result):
+    """Zwei Teilnehmer, Bandbreite von B wechselt im laufenden Gespräch."""
+    b, p = join(pw, a, "B")
+    browsers.append(b)
+    pages["B"] = p
+    print("OK B in der Konferenz; Anlauf 15 s ohne Grenze")
+    phase(pages, time.time(), 15)
+    ports = pages["B"].evaluate(PORTS)
+    port = next((x["local"] for x in ports), None)
+    if not port:
+        sys.exit(f"FEHLER kein Medienport von B: {ports}")
+    drossel = Drossel(a.tc, port, a.richtung)
+    print(f"OK Drossel {a.richtung} für B (UDP-Port {port}) per tc auf {drossel.dev}"
+          f"{' über ' + drossel.ssh if drossel.ssh else ''}")
+    recv, sender = ("B", "A") if a.richtung == "down" else ("A", "B")
+    rows = []
+    try:
+        for mbit in [float(x) for x in a.profil.split(",")]:
+            drossel.rate(mbit)
+            t0 = time.time()
+            samples = phase(pages, t0, a.phase_s)
+            r = profile_phase(samples, t0, lambda rv, x: rv == recv)
+            if r is None:
+                sys.exit(f"FEHLER kein Videostrom {sender}→{recv} bei {mbit} Mbit/s")
+            r.update({"mbit": mbit, "encode_ms": encode_ms(samples, sender)})
+            rows.append(r)
+            print(f"MESSUNG Video {a.name} Profil {a.richtung} {mbit:g} Mbit/s {sender}→{recv}: {r['codec']}, "
+                  f"{fmt(r['hoehe_ende'])}p (min {r['hoehe_min']}p, Stufen {'→'.join(map(str, r['stufen']))}), "
+                  f"Anpassung {fmt(r['anpassung_s'])} s, {fmt(r['fps_ende'])} fps, {r['kbit_s_ende']} kbit/s, "
+                  f"Freezes {r['freezes']} ({r['freeze_s']} s), Kodierung {fmt(r['encode_ms'])} ms/Bild")
+    finally:
+        drossel.close()
+    result["profil"] = {"richtung": a.richtung, "stufen": rows}
+    print()
+    print("| Messung | Richtung | Mbit/s | Höhe Ende | Stufen | Anpassung s | fps | kbit/s | Freezes (s) | Kodierung ms |")
+    print("|---|---|---|---|---|---|---|---|---|---|")
+    for r in rows:
+        print(f"| {a.name} | {a.richtung} | {r['mbit']:g} | {fmt(r['hoehe_ende'])} | {'→'.join(map(str, r['stufen']))} | "
+              f"{fmt(r['anpassung_s'])} | {fmt(r['fps_ende'])} | {r['kbit_s_ende']} | {r['freezes']} ({r['freeze_s']}) | "
+              f"{fmt(r['encode_ms'])} |")
+
+
 def fmt(v):
     return "–" if v is None else (f"{v:.1f}" if isinstance(v, float) else str(v))
 
@@ -232,7 +395,9 @@ def main():
         pages["A"] = p
         print(f"OK A in der Konferenz ({a.url}/{a.raum})")
         keys = frozenset()
-        for name in NAMES[1:a.teilnehmer]:
+        if a.profil:
+            run_profile(pw, a, pages, browsers, result)
+        for name in ([] if a.profil else NAMES[1:a.teilnehmer]):
             t0 = time.time()
             b, p = join(pw, a, name)
             browsers.append(b)
@@ -277,7 +442,7 @@ def main():
     if a.json:
         with open(a.json, "w") as f:
             json.dump(result, f, indent=1, ensure_ascii=False)
-    ok = all(ph["streams"] for ph in result["phasen"])
+    ok = all(ph["streams"] for ph in result["phasen"]) and (not a.profil or result.get("profil"))
     print("OK Messung abgeschlossen" if ok else "FEHLER keine empfangenen Videoströme")
     sys.exit(0 if ok else 1)
 

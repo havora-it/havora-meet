@@ -33,13 +33,39 @@ config.videoQuality.codecPreferenceOrder = ['VP8', 'VP9', 'H264', 'AV1'];
 config.videoQuality.mobileCodecPreferenceOrder = ['VP8', 'VP9', 'H264', 'AV1'];
 // Höchstbitraten je Ebene (bit/s); fullHd gilt für die 1080p-Ebene,
 // ssHigh für die Bildschirmfreigabe (5 fps, scharfer Text)
+{%- if h == 1080 %}
+// low = 270p-, standard = 540p-, fullHd = 1080p-Ebene (siehe Zwischenstufe unten)
+config.videoQuality.vp8 = { maxBitratesVideo: { low: 250000, standard: 900000, high: 1500000, fullHd: 2500000, ssHigh: 4000000 } };
+{%- else %}
 config.videoQuality.vp8 = { maxBitratesVideo: { low: 200000, standard: 500000, high: 1500000, fullHd: 3000000, ssHigh: 4000000 } };
+{%- endif %}
 config.videoQuality.vp9 = { maxBitratesVideo: { low: 100000, standard: 300000, high: 1200000, fullHd: 2500000, ssHigh: 4000000 } };
 config.videoQuality.h264 = { maxBitratesVideo: { low: 400000, standard: 800000, high: 2000000, fullHd: 4000000, ssHigh: 4000000 } };
 config.videoQuality.av1 = { maxBitratesVideo: { low: 100000, standard: 300000, high: 1000000, fullHd: 2000000, ssHigh: 4000000 } };
 {%- if h == 1080 %}
-// Kacheln: ab 180 px Höhe die 360p-Ebene, ab 360 px die volle Ebene (bei
-// 1080p-Kamera sendet der Browser 180p, 360p und 1080p, keine 720p-Ebene)
+// Zwischenstufe: lib-jitsi-meet sendet bei 1080p-Kamera die Simulcast-Ebenen
+// 180p, 360p und 1080p (Faktoren 6/3/1, fest im Code). Fehlt die Mitte,
+// springt die Bridge bei knapper Bandbreite von 1080p direkt auf 360p und
+// kommt nur langsam zurück. Faktoren 4/2/1 ergeben 270p, 540p und 1080p.
+(function () {
+  var S = window.RTCRtpSender;
+  if (!S || !S.prototype.setParameters || S.prototype.havoraLayers) return;
+  var set = S.prototype.setParameters;
+  S.prototype.havoraLayers = true;
+  S.prototype.setParameters = function (p) {
+    var e = p && p.encodings;
+    if (this.track && this.track.kind === 'video' && e && e.length === 3) {
+      var f = e.map(function (x) { return x.scaleResolutionDownBy; });
+      if (f[2] && f[1] >= 3 * f[2] && f[0] === 2 * f[1]) {
+        e[1].scaleResolutionDownBy = 2 * f[2];
+        e[0].scaleResolutionDownBy = 4 * f[2];
+      }
+    }
+    return set.apply(this, arguments);
+  };
+})();
+// Kacheln: ab 180 px Höhe bis 360p angefordert (270p-Ebene), ab 360 px die
+// volle Ebene; die große Ansicht bis 720 px bekommt die 540p-Ebene
 config.videoQuality.minHeightForQualityLvl = { 180: 'standard', 360: 'ultra' };
 {%- else %}
 // Kacheln: ab 180 px Höhe die 360p-Ebene, ab 360 px 720p
