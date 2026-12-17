@@ -1,3 +1,17 @@
+havora-meet (0.5.0) unstable; urgency=medium
+
+  * Jitsi Meet auf die Linie 11509 (stable-11509-2, freehold-images #82):
+    alle fünf Images (web, prosody, jicofo, jvb, jigasi) auf :11509.
+    Release-Notes 11248-1 … 11509-2 geprüft: keine genutzte
+    Umgebungsvariable umbenannt, entfernt oder mit anderem Standard; neu
+    nur optionale Schalter (ENABLE_RTP_MID_DEMUX, JICOFO_ENABLE_MID, eigene
+    CA unter /usr/local/share/ca-certificates), Prosody bleibt 13.
+  * meet-api auf Python 3.15 (havora-meet/python:3.15, freehold-images
+    #83): nutzt nur die Standardbibliothek, keine in 3.15 entfernte API
+    (sqlite3.connect mit timeout als Schlüsselwort, eigenes log_message).
+
+ -- Thorsten Spille <thorsten@spille-it.de>  Thu, 17 Dec 2026 15:06:37 +0100
+
 havora-meet (0.4.1) unstable; urgency=medium
 
   * Paket: Maintainer-Adresse in debian/control auf die Adresse von Spille
