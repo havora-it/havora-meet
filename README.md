@@ -51,6 +51,23 @@ Die offiziellen Apps von Jitsi (Jitsi Meet für Android/iOS, jitsi-meet-electron
 3. **Gast in der App:** Link `https://meet.<domain>/test` an jemanden ohne Konto schicken; er tritt bei, sobald der Gastgeber da ist.
 4. Mit Telefoneinwahl: im Einladungsdialog Nummer und PIN prüfen und anrufen.
 
+## Bildqualität (`meet.video`)
+
+Ab 0.6.0 setzt havora-meet die Videoeinstellungen selbst statt der Vorgaben von docker-jitsi-meet (AV1 mit SVC zuerst, P2P zu zweit, Kamera höchstens 720p, Bühnenbild bevorzugt nur 360p). Optionsnamen geprüft gegen die Quellen der Linien 11248 und 11509 (lib-jitsi-meet `StandardVideoQualitySettings.ts`, `TPCUtils.ts`; jitsi-meet `react/features/video-quality`; jitsi-videobridge `reference.conf`, `SingleSourceAllocation.kt`).
+
+| Einstellung | Wert | Grund |
+|---|---|---|
+| `config.constraints.video`, `config.resolution` | bis `max_height` (1080 bzw. 720), Breite 1920 bzw. 1280 | Full HD für Full-HD-Monitore |
+| `videoQuality.codecPreferenceOrder` (auch mobil, P2P) | VP8, VP9, H.264, AV1 | VP8-Simulcast: getrennte Ebenen, wenig CPU, schneller Hochlauf; AV1/VP9-SVC kodiert libwebrtc in Software, bei CPU-Last sinkt die Auflösung |
+| `p2p.enabled` | `meet.video.p2p` (Standard false) | kein Wechsel JVB → P2P beim zweiten Teilnehmer, dessen Bandbreitenschätzung neu beginnt |
+| `videoQuality.<codec>.maxBitratesVideo` | VP8 0,2/0,5/1,5/3 Mbit/s (low/standard/high/fullHd), VP9 0,1/0,3/1,2/2,5, H.264 0,4/0,8/2/4, AV1 0,1/0,3/1/2; `ssHigh` 4 Mbit/s | Werte von lib-jitsi-meet fest geschrieben, Bildschirmfreigabe (5 fps, `detail`) höher für scharfen Text |
+| `videoQuality.minHeightForQualityLvl` | 1080: `{180: standard, 360: ultra}`, 720: `{180: standard, 360: high}` | Bei 1080p-Kamera sendet der Browser die Ebenen 180p/360p/1080p (Skalierung 6/3/1), eine 720p-Anfrage bekäme nur 360p; Kacheln ab 360 px fordern darum die volle Ebene an |
+| `maxFullResolutionParticipants` | 4 (Vorgabe 2) | Kachelansicht mit bis zu 4 Personen in voller Auflösung |
+| JVB `videobridge.cc.onstage-preferred-height-px` | `max_height` (Vorgabe 360) | Bühnenbild sofort auf die volle Ebene statt schrittweise über 360p |
+| JVB `videobridge.cc.onstage-preferred-framerate` | 30 | Vorgabe, ausdrücklich gesetzt |
+
+Bekannte Grenze: Das Großbild fordert bei weniger als etwa 720 Pixel Höhe nur 720 an (fest in jitsi-meet `getVideoQualityForHeight`); mit 1080p-Kamera kommt dann die 360p-Ebene. Bandbreiten und Empfehlung im Handbuch (freehold-docs `handbuch/admin/videokonferenz.md`).
+
 ## Telefoneinwahl (`meet.dialin`, ADR 0026)
 
 **SIP-Client mit Ansage, keine Telefonanlage.** Asterisk ist hier nur eine Nebenstelle mit PIN-Abfrage vor Jigasi (Entscheidung Thorsten, Nachtrag 2026-11-01 zu ADR 0026): eine ausgehende Registrierung, ein Wählplan (PIN → Jigasi), keine Telefone, keine Trunks, keine Wahl nach außen.
@@ -110,6 +127,9 @@ meet:
     user_groups: [havora-meet-users]   # dürfen Konferenzen eröffnen
   guests: {enabled: true}              # Gäste ohne Konto mit dem Link
   lobby: always                        # always: Lobby für jeden Raum, off: Warten auf den Gastgeber
+  video:
+    max_height: 1080                   # 1080 (Full HD) | 720
+    p2p: false                         # zu zweit direkt statt über die Videobridge
   jvb:
     udp_port: 10000
     advertise_ips: []                  # hinter NAT: öffentliche Adresse(n)
@@ -135,6 +155,17 @@ meet:
 - **`tests/ci.sh`** (auch in der Forgejo-CI): Lint, pytest (Vertrag, Schema, alle Templates und Quadlets mit und ohne Telefoneinwahl/TURN/Gäste, Quadlet-Regeln, Ports, pjsip-Varianten, Wählplan; meet-api mit nachgebautem OIDC-Anbieter: PKCE, Basic-Auth, state, Cookie, Gruppen, abgelehnte Anmeldung, PINs, interne Rückrichtung; Status), Paketbau, lintian, Installationstest. Quadlet-Lint aus freehold-ci.
 - **`tests/render.py`**: rendert gegen das echte havora-core (lokal).
 - **E2E** (`tests/vm/run-e2e.sh`, Eingabe aus `tests/vm/eingabe.sh`) auf dem Proxmox der Sandbox: bashclub OS aus der ISO (16 GB), Minimalausstattung plus havora-turn und havora-meet mit Telefoneinwahl an einer Test-Telefonanlage (Asterisk im Namespace „extern“, 192.0.2.7). Lauf 2026-11-01 (VM 9294, havora-core 0.19.0 mit havora-ready, Stand 1d555c3): **78 OK, 0 Fehler**, auch nach dem Neustart. Geprüft u. a.: SSO mit TOTP → JWT (Web, Rückweg für Android und Electron), abgewiesen ohne Gruppe/ohne bzw. mit falschem JWT, Gast vor dem Gastgeber wartet in der Lobby und wird hereingelassen, zweiter Gast, Videobridge per ICE von außen, TURN-Zugang aus XEP-0215 bei coturn (UDP/TCP 3478, TLS 443), Nebenstelle per TLS mit Zertifikatsprüfung (fremde CA abgewiesen), Anruf mit PIN und SRTP landet über Asterisk und Jigasi (aus der Lobby hereingelassen) in der Konferenz, Status zeigt das verschlüsselte Gespräch, eigene Ansage, nur Kanaltreiber chan_pjsip, Nutzer aus der Antwortdatei einmalig in der Gruppe, falsche PIN dreimal abgewiesen, kein SIP von außen, nmap (TCP nur 80/443/3478/5349), CrowdSec-Erfassung, Status, Idempotenz, Neustart mit Tang. Speicher aller sieben Container nach den Prüfungen etwa 1,2 GB (JVB 350 MiB, Jigasi 350 MiB, Jicofo 290 MiB).
+- **Bildqualität** (`tests/video/`, nicht in der CI): `messung.py` startet drei Chromium-Browser (Playwright 1.49.1) mit 1080p-Testbild (`--use-file-for-fake-video-capture`, Y4M 1920×1080, 30 fps, mit Rauschen) und misst über `getStats()` je empfangenem Strom die Sekunden bis zum ersten Bild, bis 720p und bis 1080p sowie Höhe, Bildrate und Bitrate am Ende jeder Phase (2, dann 3 Teilnehmer). `messen.sh pod <konfig> <name>` misst lokal gegen einen Jitsi-Pod (Upstream-Images, Konfiguration aus `render-konfig.py`, 20 ms RTT per netem), `messen.sh ziel …` im E2E gegen die Test-VM (Prüfung: zu zweit 1080p nach höchstens 30 s). Messung 2026-12-17 auf pvebuild (Jitsi 11509-2, je 3 Läufe, Median):
+
+  | Konfiguration | Phase | Codec | 1. Bild | ≥ 720p ab | 1080p ab | am Ende |
+  |---|---|---|---|---|---|---|
+  | vorher (0.4.1: AV1 zuerst, P2P, 720p) | 2 Teilnehmer | AV1 (P2P) | 3,1 s | 9,0 s | nie | 720p, 30 fps, 1,0 Mbit/s |
+  | nachher (0.6.0, Standard 1080) | 2 Teilnehmer | VP8 (JVB) | 4,1 s | 4,7 s | 4,7 s | 1080p, 30 fps, 3,0 Mbit/s |
+  | vorher | 3 Teilnehmer (neue Ströme) | AV1 (JVB) | 3,0 s | 3,0 s¹ | nie | 720p¹, 30 fps, 0,54 Mbit/s |
+  | nachher | 3 Teilnehmer (neue Ströme) | VP8 | 3,3 s | 3,9 s | 3,9 s | 1080p, 23 fps², 2,3 Mbit/s |
+  | nachher, `max_height: 720` | 2 Teilnehmer | VP8 | 4,1 s | 4,4 s | – | 720p, 30 fps, 1,5 Mbit/s |
+
+  ¹ AV1 mit SVC: gemeldet 720p bei nur 0,54 Mbit/s (Kachelansicht fordert 360p an); ob wirklich 720p ankommen, ist ungeklärt. ² Drei Browser mit je drei Kodierungen auf einem Rechner (CPU), nicht die Bridge. Mit knapper Bandbreite (lo auf 12 Mbit/s für alle, etwa 3 Mbit/s je Richtung und Person) fällt 1080 nach kurzem 1080p auf 360p zurück, 720 hält 720p; mit 20 Mbit/s hält 1080 die 1080p (ab 6,2 s).
 
 ## Bekannte Probleme
 

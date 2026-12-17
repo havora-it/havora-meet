@@ -60,7 +60,7 @@ async () => {
     r.forEach(s => { if (s.type === 'codec') codecs[s.id] = s.mimeType; });
     r.forEach(s => {
       if (s.kind !== 'video') return;
-      if (s.type === 'inbound-rtp') out.push({dir: 'in', pc: i, id: s.ssrc, h: s.frameHeight || 0,
+      if (s.type === 'inbound-rtp') out.push({dir: 'in', pc: i, id: s.ssrc, track: s.trackIdentifier, h: s.frameHeight || 0,
         fps: s.framesPerSecond || 0, bytes: s.bytesReceived || 0, frames: s.framesDecoded || 0,
         codec: codecs[s.codecId] || '', ts: s.timestamp});
       if (s.type === 'outbound-rtp') out.push({dir: 'out', pc: i, id: s.ssrc, rid: s.rid || '',
@@ -71,14 +71,14 @@ async () => {
   return out;
 }
 """
-# Wem gehört welcher empfangene Strom (SSRC → Anzeigename „Messung X“)
+# Wem gehört welcher empfangene Strom (MediaStreamTrack-ID → Anzeigename „Messung X“)
 OWNERS = """
 () => {
   const m = {};
   try {
     for (const p of APP.conference._room.getParticipants())
       for (const tr of p.getTracks())
-        if (tr.getType() === 'video' && tr.getSSRC()) m[tr.getSSRC()] = (p.getDisplayName() || '').slice(-1);
+        if (tr.getType() === 'video' && tr.getTrack()) m[tr.getTrack().id] = (p.getDisplayName() || '').slice(-1);
   } catch (e) {}
   return m;
 }
@@ -184,8 +184,8 @@ def evaluate(samples, t0, dauer, before=frozenset()):
             for x in stats:
                 key = (recv, x["dir"], x["pc"], x["id"])
                 streams.setdefault(key, []).append((t - t0, x))
-                if str(x["id"]) in own:
-                    owners[key] = own[str(x["id"])]
+                if x.get("track") in own:
+                    owners[key] = own[x["track"]]
     rows, keys = [], set()
     for key, series in sorted(streams.items()):
         recv, direction = key[0], key[1]

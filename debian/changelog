@@ -1,3 +1,23 @@
+havora-meet (0.6.0) unstable; urgency=medium
+
+  * Bildqualität: Full HD (1080p) und schneller Anlauf (Entscheidung
+    2026-12-17). Neu in der Antwortdatei meet.video.max_height (720|1080,
+    Standard 1080) und meet.video.p2p (Standard false).
+  * custom-config.js: Kamera bis 1080p (constraints, resolution), Codecs
+    VP8, VP9, H.264, AV1 (vorher AV1 zuerst), Höchstbitraten je Ebene für
+    alle Codecs (1080p VP8 3 Mbit/s, Bildschirmfreigabe 4 Mbit/s),
+    minHeightForQualityLvl (Kacheln ab 360 px in voller Auflösung),
+    maxFullResolutionParticipants 4, P2P aus.
+  * custom-jvb.conf: videobridge.cc.onstage-preferred-height-px auf
+    max_height (Vorgabe 360) und onstage-preferred-framerate 30: das
+    Bühnenbild springt direkt auf die volle Ebene.
+  * tests/video: Messskript mit drei Chromium-Browsern und 1080p-Testbild
+    (Sekunden bis 720p/1080p, Bildrate, Bitrate), lokal gegen einen
+    Jitsi-Pod (messen.sh pod) und im E2E gegen die Test-VM (messen.sh
+    ziel, Prüfung „zu zweit 1080p nach höchstens 30 s“).
+
+ -- Thorsten Spille <thorsten@spille-it.de>  Thu, 17 Dec 2026 18:00:00 +0100
+
 havora-meet (0.4.1) unstable; urgency=medium
 
   * Paket: Maintainer-Adresse in debian/control auf die Adresse von Spille
