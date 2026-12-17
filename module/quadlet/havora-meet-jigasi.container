@@ -9,7 +9,7 @@ Description=Havora: Telefoneinwahl in Konferenzen (Jigasi)
 After=network-online.target
 
 [Container]
-Image=registry.havora-it.de/havora-meet/jigasi:11248
+Image=registry.havora-it.de/havora-meet/jigasi:11509
 ContainerName=havora-meet-jigasi
 Network=host
 UserNS=keep-id:uid=1000,gid=1000

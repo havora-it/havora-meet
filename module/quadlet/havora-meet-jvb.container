@@ -10,7 +10,7 @@ Description=Havora: Videobridge (Jitsi)
 After=network-online.target
 
 [Container]
-Image=registry.havora-it.de/havora-meet/jvb:11248
+Image=registry.havora-it.de/havora-meet/jvb:11509
 ContainerName=havora-meet-jvb
 Network=host
 UserNS=keep-id:uid=1000,gid=1000

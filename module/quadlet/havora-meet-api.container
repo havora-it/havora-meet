@@ -8,7 +8,7 @@ Description=Havora: Videokonferenz-Anmeldung und PINs (meet-api)
 After=network-online.target
 
 [Container]
-Image=registry.havora-it.de/havora-meet/python:3.14
+Image=registry.havora-it.de/havora-meet/python:3.15
 ContainerName=havora-meet-api
 # Authelia ({{ hostname('sso') }}) über havora-proxy auf 127.0.0.1 des Hosts
 Network=pasta:--map-host-loopback,169.254.1.3
