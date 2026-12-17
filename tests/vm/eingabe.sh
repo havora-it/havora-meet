@@ -5,11 +5,12 @@
 # Aufruf: eingabe.sh <arbeitsbereich> <ziel>
 #   <arbeitsbereich>: Verzeichnis mit freehold-core, freehold-firewall,
 #     freehold-crowdsec, freehold-proxy, freehold-identity,
-#     freehold-antivirus, freehold-turn, freehold-vm (Git-Repos); gebaut
+#     freehold-antivirus, freehold-turn, freehold-valkey, freehold-vm
+#     (Git-Repos; havora-identity hängt von havora-valkey ab); gebaut
 #     wird je REF_<REPO> (Standard origin/main), dieses Repo im aktuellen
 #     Stand
 #   REF_CORE, REF_FIREWALL, REF_CROWDSEC, REF_PROXY, REF_IDENTITY,
-#     REF_ANTIVIRUS, REF_TURN, REF_VM: andere Stände
+#     REF_ANTIVIRUS, REF_TURN, REF_VALKEY, REF_VM: andere Stände
 set -eu
 ws=$(cd "$1" && pwd)
 mkdir -p "$2"
@@ -47,7 +48,7 @@ export_ref() {
 
 rm -f "$out"/*.deb
 : >"$out/staende.txt"
-for r in core firewall crowdsec proxy identity antivirus turn vm; do
+for r in core firewall crowdsec proxy identity antivirus turn valkey vm; do
 	case $r in
 	core) ref=${REF_CORE:-origin/main} ;;
 	firewall) ref=${REF_FIREWALL:-origin/main} ;;
@@ -56,6 +57,7 @@ for r in core firewall crowdsec proxy identity antivirus turn vm; do
 	identity) ref=${REF_IDENTITY:-origin/main} ;;
 	antivirus) ref=${REF_ANTIVIRUS:-origin/main} ;;
 	turn) ref=${REF_TURN:-origin/main} ;;
+	valkey) ref=${REF_VALKEY:-origin/main} ;;
 	vm) ref=${REF_VM:-origin/main} ;;
 	esac
 	src=$(export_ref "freehold-$r" "$ref")
