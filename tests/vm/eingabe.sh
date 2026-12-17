@@ -77,5 +77,7 @@ build meet "$repo"
 echo "freehold-meet Arbeitsstand $(git -C "$repo" rev-parse --short HEAD)" >>"$out/staende.txt"
 cp "$here/havora.yaml" "$here/meet-e2e.py" "$here/images.sh" "$out/"
 cp -r "$here/pbx" "$out/"
+# Messung von Bildqualität und Anlauf (läuft auf dem Proxmox, nicht in der VM)
+cp -r "$here/../video" "$out/"
 ls "$out"
 cat "$out/staende.txt"

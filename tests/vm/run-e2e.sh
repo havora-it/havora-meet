@@ -175,6 +175,26 @@ tls_untrusted() {
 	ast "pjsip send register pbx" >/dev/null
 	return $rc
 }
+# Bildqualität und Anlauf mit drei echten Browsern (Chromium, 1080p-Kamera aus
+# einer Y4M-Datei) vom Proxmox aus (tests/video/messen.sh ziel), alle mit dem
+# JWT von e2e-anna; VIDEO_MESSUNG=0 überspringt. Erwartet (meet.video
+# Standard: 1080p, kein P2P): zu zweit empfangen beide spätestens nach
+# 30 s 1080p, zu dritt mindestens 360p
+video_quality() {
+	jwt=$(sut "python3 -c 'import json; print(json.load(open(\"/root/meet-e2e.json\"))[\"jwt\"])'") || return 1
+	JWT=$jwt WORK=/var/tmp/havora-video-$vmid sh "$input/video/messen.sh" ziel "https://meet.$domain" "$ip" e2e 3 45 || return 1
+	python3 - "/var/tmp/havora-video-$vmid/e2e.json" <<'PY'
+import json, sys
+r = json.load(open(sys.argv[1]))
+two, three = r["phasen"][0]["streams"], r["phasen"][1]["streams"]
+assert len(two) >= 2 and len(three) >= 6, (len(two), len(three))
+late = [s for s in two if s["ab_1080p_s"] is None or s["ab_1080p_s"] > 30]
+assert not late, f"zu zweit nicht nach 30 s in 1080p: {late}"
+low = [s for s in three if s["hoehe_ende"] < 360]
+assert not low, f"zu dritt unter 360p: {low}"
+print("OK zu zweit 1080p nach " + ", ".join(f"{s['ab_1080p_s']:.1f}" for s in two) + " s")
+PY
+}
 # Namespace extern nach dem Neustart neu (wie checks.sh testnetz, ohne Pebble/Knot)
 netns() {
 	sut "set -e
@@ -350,6 +370,7 @@ check "Android-App: Anmeldung im Browser, Rückkehr per org.jitsi.meet://…?jwt
 check "Desktop-App (Electron): Rückkehr per jitsi-meet://…?jwt=" ext sso-app e2e-anna teamrunde electron
 check "Endpunkte der Apps: config.js, external_api.js, XMPP über WebSocket" ext app-endpoints
 check "Ohne JWT bzw. mit falscher Signatur keine Anmeldung" ext no-token teamrunde
+[ "${VIDEO_MESSUNG:-1}" = 0 ] || check "Video: 3 Browser mit 1080p-Kamera, zu zweit 1080p nach höchstens 30 s" video_quality
 
 echo "== Konferenz, Gast, Videobridge, TURN, Telefoneinwahl"
 check "Gast ohne Konto kommt vor dem Gastgeber: wartet in der Lobby (Raum noch leer)" guest_early teamrunde
