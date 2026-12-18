@@ -5,3 +5,9 @@
 videobridge.http-servers.private.host = "127.0.0.1"
 videobridge.http-servers.private.port = 8097
 videobridge.http-servers.public.port = -1
+# Bildqualität (meet.video): Das Bild auf der Bühne (großes Bild bzw.
+# ausgewählter Teilnehmer) bekommt sofort die volle Ebene bis
+# {{ config.meet.video.max_height }}p mit 30 fps, sobald die Bandbreite reicht
+# (Vorgabe 360p, danach nur schrittweise höher)
+videobridge.cc.onstage-preferred-height-px = {{ config.meet.video.max_height }}
+videobridge.cc.onstage-preferred-framerate = 30

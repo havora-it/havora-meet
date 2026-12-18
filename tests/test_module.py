@@ -37,6 +37,7 @@ MEET = {
     "access": {"user_groups": ["havora-meet-users"]},
     "guests": {"enabled": True},
     "lobby": "always",
+    "video": {"max_height": 1080, "p2p": False},
     "jvb": {"udp_port": 10000, "advertise_ips": []},
     "dialin": {"enabled": False, "numbers": [], "language": "de", "rtp_ports": {"min": 22000, "max": 22099},
                "sources": []},
@@ -353,6 +354,43 @@ def test_jicofo_jvb_env():
     assert e["JVB_ADVERTISE_IPS"] == "198.51.100.7" and e["JVB_PORT"] == "10500"
     conf = render("jvb/custom-jvb.conf.j2")
     assert 'videobridge.http-servers.private.host = "127.0.0.1"' in conf and "private.port = 8097" in conf
+
+
+def test_video_quality():
+    js = render("web/custom-config.js.j2")
+    assert "config.resolution = 1080;" in js
+    assert "config.constraints.video.height = { ideal: 1080, max: 1080, min: 180 };" in js
+    assert "config.constraints.video.width = { ideal: 1920, max: 1920, min: 320 };" in js
+    assert "config.videoQuality.codecPreferenceOrder = ['VP8', 'VP9', 'H264', 'AV1'];" in js
+    assert "config.p2p.enabled = false;" in js and "config.p2p.enabled = true;" not in js
+    assert "config.videoQuality.minHeightForQualityLvl = { 180: 'standard', 360: 'ultra' };" in js
+    for codec in ("vp8", "vp9", "h264", "av1"):
+        line = re.search(rf"^config.videoQuality.{codec} = \{{ maxBitratesVideo: (\{{.*\}}) \}};$", js, re.M).group(1)
+        rates = json.loads(re.sub(r"(\w+):", r'"\1":', line))
+        assert set(rates) == {"low", "standard", "high", "fullHd", "ssHigh"}
+        assert rates["low"] < rates["standard"] < rates["high"] < rates["fullHd"] <= rates["ssHigh"]
+    # Zwischenstufe: Simulcast 1080p/540p/270p statt 1080p/360p/180p
+    assert "S.prototype.havoraLayers = true;" in js
+    assert "e[1].scaleResolutionDownBy = 2 * f[2];" in js and "e[0].scaleResolutionDownBy = 4 * f[2];" in js
+    assert "low: 250000, standard: 900000, high: 1500000, fullHd: 2500000" in js
+    conf = render("jvb/custom-jvb.conf.j2")
+    assert "videobridge.cc.onstage-preferred-height-px = 1080" in conf
+    assert "videobridge.cc.onstage-preferred-framerate = 30" in conf
+    hd = configured(video={"max_height": 720, "p2p": True})
+    js = render("web/custom-config.js.j2", hd)
+    assert "config.constraints.video.height = { ideal: 720, max: 720, min: 180 };" in js
+    assert "config.constraints.video.width = { ideal: 1280, max: 1280, min: 320 };" in js
+    assert "{ 180: 'standard', 360: 'high' }" in js
+    # 720p-Kamera: Faktoren 4/2/1 sind schon Vorgabe (180p/360p/720p)
+    assert "havoraLayers" not in js
+    assert "config.p2p.enabled = true;" in js and "config.p2p.enabled = false;" not in js
+    assert "videobridge.cc.onstage-preferred-height-px = 720" in render("jvb/custom-jvb.conf.j2", hd)
+    v = schema_validator()
+    props = SCHEMA["properties"]["meet"]["properties"]["video"]["properties"]
+    assert props["max_height"]["default"] == 1080 and props["p2p"]["default"] is False
+    assert not list(v.iter_errors({"video": {"max_height": 720, "p2p": True}}))
+    assert list(v.iter_errors({"video": {"max_height": 2160}}))
+    assert list(v.iter_errors({"video": {"codec": "AV1"}}))
 
 
 def test_api_json():
