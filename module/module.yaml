@@ -129,6 +129,11 @@ portal:
     host: meet
     icon: video
     order: 35
+# Stufe für Neustarts (ADR 0058, havora-core >= 0.185.0): wann außerhalb des
+# Wartungsfensters neu gestartet werden darf.
+# Jitsi: laufende Konferenzen (window)
+restart:
+  default: window
 files:
   # Umgebung der Jitsi-Container (Einstellungen der Images von
   # docker-jitsi-meet); prosody.env, jicofo.env, jvb.env und jigasi.env mit

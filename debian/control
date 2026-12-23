@@ -11,7 +11,7 @@ Rules-Requires-Root: no
 
 Package: havora-meet
 Architecture: all
-Depends: havora-core (>= 0.165.0), havora-host (>= 0.19.0), havora-proxy (>= 0.24.0), havora-identity (>= 0.55.0), podman, python3, iproute2, ${misc:Depends}
+Depends: havora-core (>= 0.185.0), havora-host (>= 0.19.0), havora-proxy (>= 0.24.0), havora-identity (>= 0.55.0), podman, python3, iproute2, ${misc:Depends}
 Recommends: havora-turn
 Description: Havora Workspace – Videokonferenz mit Externen (Jitsi)
  Jitsi Meet unter meet.<domain>, rootless beim Dienstnutzer hv-meet:
