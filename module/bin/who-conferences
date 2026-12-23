@@ -1,0 +1,24 @@
+#!/usr/bin/python3
+"""Teilnehmer laufender Konferenzen für den Admin (ADR 0058, who der Prüfung conferences).
+
+Läuft nur auf Anfrage des Admins (havora-core, als root). Ausgabe wie
+bin/busy-conferences --who: {"rooms": [{"room", "participants": [{"name",
+"account"?, "guest"?}]}]}.
+"""
+import importlib.machinery
+import importlib.util
+import sys
+from pathlib import Path
+
+
+def load():
+    path = Path(__file__).resolve().parent / "busy-conferences"
+    loader = importlib.machinery.SourceFileLoader("havora_meet_busy_conferences", str(path))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+if __name__ == "__main__":
+    sys.exit(load().main(["--who"]))
