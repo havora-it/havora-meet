@@ -17,6 +17,13 @@ import jsonschema
 import pytest
 import yaml
 
+
+def core_at_least(control, minimum):
+    """Mindestversion von havora-core in debian/control mindestens minimum (robust gegen Anhebungen)."""
+    found = re.search(r"havora-core \(>= ([0-9.]+)\)", control)
+    return bool(found) and tuple(map(int, found.group(1).split("."))) >= tuple(map(int, minimum.split(".")))
+
+
 ROOT = Path(__file__).resolve().parent.parent
 MODULE = ROOT / "module"
 META = yaml.safe_load((MODULE / "module.yaml").read_text())
@@ -662,4 +669,4 @@ def test_directory_groups():
     assert not any("groups" in f["template"] for f in META["files"])
     assert not (ROOT / "debian" / "havora-meet.havora-meet-groups.timer").exists()
     control = (ROOT / "debian" / "control").read_text()
-    assert "havora-core (>= 0.165.0)" in control and "havora-identity (>= 0.55.0)" in control
+    assert core_at_least(control, "0.165.0") and "havora-identity (>= 0.55.0)" in control
