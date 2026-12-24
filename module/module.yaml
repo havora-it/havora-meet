@@ -131,9 +131,28 @@ portal:
     order: 35
 # Stufe für Neustarts (ADR 0058, havora-core >= 0.185.0): wann außerhalb des
 # Wartungsfensters neu gestartet werden darf.
-# Jitsi: laufende Konferenzen (window)
+# Jitsi: laufende Konferenzen (window). Die Units von Jitsi und Asterisk
+# warten, solange eine Konferenz Teilnehmer hat (busy conferences);
+# meet-api nicht: Ihr Neustart trifft nur neue Anmeldungen bzw. Einwahlen
 restart:
   default: window
+  units:
+    havora-meet-prosody: {class: window, busy: [conferences]}
+    havora-meet-jicofo: {class: window, busy: [conferences]}
+    havora-meet-jvb: {class: window, busy: [conferences]}
+    havora-meet-web: {class: window, busy: [conferences]}
+    havora-meet-sip: {class: window, busy: [conferences]}
+    havora-meet-jigasi: {class: window, busy: [conferences]}
+# Belegt-Prüfung (ADR 0058 Schritt 2, ausgewertet ab havora-core 0.186.0):
+# Räume mit Teilnehmern aus Prosody (prosodyctl shell im Container) und
+# Verbindungen der Videobridge (/metrics auf 127.0.0.1:8097). call: hält
+# jeden Neustart auf. who: Räume und Teilnehmer, nur auf Anfrage des Admins
+busy:
+  - id: conferences
+    kind: call
+    command: [bin/busy-conferences]
+    timeout: 10s
+    who: [bin/who-conferences]
 files:
   # Umgebung der Jitsi-Container (Einstellungen der Images von
   # docker-jitsi-meet); prosody.env, jicofo.env, jvb.env und jigasi.env mit

@@ -39,6 +39,7 @@ for q in meta["quadlets"]:
     assert (m / "quadlet" / q["file"]).is_file(), q["file"]
 PY
 test -x $m/bin/status && test -x $m/bin/meet-api
+test -x $m/bin/busy-conferences && test -x $m/bin/who-conferences
 python3 -I $m/bin/meet-api 2>&1 | grep -q 'meet-api serve'
 # Ab 0.4.0 legt havora-identity die AD-Gruppen an (module.yaml: directory)
 test ! -e /usr/lib/systemd/system/havora-meet-groups.service

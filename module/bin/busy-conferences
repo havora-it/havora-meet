@@ -1,0 +1,212 @@
+#!/usr/bin/python3
+"""Belegt-Prüfung conferences (ADR 0058, kind call): laufende Konferenzen.
+
+havora-core ruft das Skript als root auf (cwd /, stdin leer, Umgebung
+HAVORA_MODULE, HAVORA_USER, HAVORA_HOME, HAVORA_BUSY_ID), bevor eine Unit
+von Jitsi neu startet. Zwei Quellen:
+
+- Prosody (Raumliste): Konferenz-, Gruppen- und Lobby-Räume mit
+  Teilnehmern, ohne Jicofo (focus) und versteckte Konten. Abfrage mit
+  prosodyctl shell im Container havora-meet-prosody (podman exec als
+  Dienstnutzer, Admin-Socket im Container, keine Anmeldung über das Netz).
+  Zählt auch, wer allein im Raum wartet (die Videobridge kommt erst ab zwei
+  Teilnehmern dazu).
+- Videobridge: jitsi_jvb_current_endpoints aus /metrics auf
+  127.0.0.1:8097 (privater HTTP-Server, custom-jvb.conf), damit Medien, die
+  noch laufen, auch ohne Prosody auffallen.
+
+  busy-conferences        Exit 0 frei, 1 belegt, 2 nicht feststellbar;
+                          stdout eine Zeile JSON {"busy", "reason",
+                          "count"}, ohne Namen.
+  busy-conferences --who  nur auf Anfrage des Admins (bin/who-conferences):
+                          {"rooms": [{"room", "participants": [{"name",
+                          "account"?, "guest"?}]}]}. Gäste nur mit dem
+                          Anzeigenamen, den sie selbst gewählt haben.
+
+Läuft weder Prosody noch die Videobridge: frei. Nur Standardbibliothek.
+"""
+import json
+import os
+import pwd
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+
+FREE, BUSY, UNKNOWN = 0, 1, 2
+# Für Tests: anderer Container bzw. andere Adresse
+CONTAINER = os.environ.get("HAVORA_MEET_PROSODY_CONTAINER", "havora-meet-prosody")
+PROSODY_CONFIG = "/run/prosody/config/prosody.cfg.lua"
+JVB_METRICS = os.environ.get("HAVORA_MEET_JVB_METRICS", "http://127.0.0.1:8097/metrics")
+TIMEOUT = 8
+MARK = "HAVORA-CENSUS "
+# Räume (Konferenz, Gruppenräume, Lobby) und Teilnehmer als JSON. Ohne
+# Jicofo (focus@auth) und versteckte Konten (hidden), ohne die Räume der
+# Gesundheitsprüfung von Jicofo. Anzeigename aus der Präsenz (XEP-0172, wie
+# im Client), Konto aus dem JWT von meet-api (context.user.id = AD-Name)
+CENSUS_LUA = (
+    'local json = require "util.json"; local jid = require "util.jid"; local out = {}; '
+    'for _, area in ipairs({{"muc.meet.jitsi", "main"}, {"breakout.meet.jitsi", "breakout"}, '
+    '{"lobby.meet.jitsi", "lobby"}}) do '
+    'local host = prosody.hosts[area[1]]; local muc = host and host.modules.muc; '
+    'if muc then for room in muc.each_room() do '
+    'local node = jid.split(room.jid) or ""; '
+    'if not node:match("^__jicofo%-health%-check") then local people = {}; '
+    'for _, occ in room:each_occupant() do '
+    'local user, domain = jid.split(occ.bare_jid); '
+    'if not (domain == "auth.meet.jitsi" and user == "focus") and domain ~= "hidden.meet.jitsi" then '
+    'local pres = occ:get_presence(); '
+    'local p = {name = pres and pres:get_child_text("nick", "http://jabber.org/protocol/nick") or nil}; '
+    'local s = prosody.full_sessions[occ.jid]; local u = s and s.jitsi_meet_context_user; '
+    'if u and u.id then p.account = tostring(u.id) end; '
+    'if domain == "guest.meet.jitsi" then p.guest = true end; '
+    'people[#people + 1] = p end end; '
+    'if #people > 0 then out[#out + 1] = {room = node, area = area[2], participants = people} end '
+    'end end end end; '
+    'return "' + MARK + '" .. json.encode({rooms = out})'
+)
+AREA = {"breakout": " (Gruppenraum)", "lobby": " (Lobby)"}
+
+
+class NotRunning(Exception):
+    pass
+
+
+class CheckError(Exception):
+    pass
+
+
+def podman(user, *args, timeout=TIMEOUT):
+    uid = pwd.getpwnam(user).pw_uid
+    argv = ["runuser", "-u", user, "--", "env", f"XDG_RUNTIME_DIR=/run/user/{uid}",
+            f"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus", "podman", *args]
+    return subprocess.run(argv, capture_output=True, text=True, cwd="/", stdin=subprocess.DEVNULL,
+                          timeout=timeout)
+
+
+def parse_census(text):
+    """Räume aus der Ausgabe von prosodyctl shell; CheckError ohne Ergebnis."""
+    for line in text.splitlines():
+        pos = line.find(MARK)
+        if pos >= 0:
+            try:
+                data = json.loads(line[pos + len(MARK):])
+            except ValueError as e:
+                raise CheckError("Prosody: Antwort nicht lesbar") from e
+            rooms = data.get("rooms") if isinstance(data, dict) else None
+            # util.json kodiert eine leere Tabelle als {}
+            if rooms in ({}, None):
+                return []
+            if not isinstance(rooms, list):
+                raise CheckError("Prosody: Antwort nicht lesbar")
+            return rooms
+    first = text.strip().splitlines()[:1]
+    raise CheckError("Prosody: " + (first[0][:120] if first else "keine Antwort"))
+
+
+def prosody_rooms(user, run=podman):
+    """Räume mit Teilnehmern; NotRunning, wenn der Container nicht läuft."""
+    try:
+        state = run(user, "container", "inspect", "-f", "{{.State.Running}}", CONTAINER)
+    except (OSError, subprocess.TimeoutExpired, KeyError) as e:
+        raise CheckError(f"podman: {type(e).__name__}") from e
+    if state.returncode != 0 or state.stdout.strip() != "true":
+        raise NotRunning(CONTAINER)
+    try:
+        result = run(user, "exec", CONTAINER, "prosodyctl", "--config", PROSODY_CONFIG, "shell", ">" + CENSUS_LUA)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise CheckError(f"Prosody: {type(e).__name__}") from e
+    return parse_census(result.stdout + "\n" + result.stderr)
+
+
+def parse_metrics(text, name="jitsi_jvb_current_endpoints"):
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0] == name:
+            try:
+                return int(float(parts[1]))
+            except ValueError:
+                break
+    raise CheckError(f"Videobridge: {name} fehlt")
+
+
+def jvb_endpoints(opener=urllib.request.urlopen):
+    """Verbindungen der Videobridge; NotRunning, wenn sie nicht lauscht."""
+    # Ohne Accept antwortet die Videobridge mit 500
+    req = urllib.request.Request(JVB_METRICS, headers={"Accept": "text/plain"})
+    try:
+        with opener(req, timeout=TIMEOUT / 2) as r:
+            return parse_metrics(r.read().decode(errors="replace"))
+    except urllib.error.HTTPError as e:
+        raise CheckError(f"Videobridge: HTTP {e.code}") from e
+    except urllib.error.URLError as e:
+        if isinstance(e.reason, ConnectionRefusedError):
+            raise NotRunning("Videobridge") from e
+        raise CheckError(f"Videobridge: {e.reason}") from e
+    except ConnectionRefusedError as e:
+        raise NotRunning("Videobridge") from e
+    except OSError as e:
+        raise CheckError(f"Videobridge: {type(e).__name__}") from e
+
+
+def plural(n, one, many):
+    return f"1 {one}" if n == 1 else f"{n} {many}"
+
+
+def evaluate(rooms, endpoints):
+    """(Exit-Code, JSON). rooms/endpoints: Ergebnis, None (läuft nicht) oder CheckError."""
+    if isinstance(rooms, list) and rooms:
+        people = sum(len(r.get("participants") or []) for r in rooms)
+        return BUSY, {"busy": True, "reason": f"{plural(len(rooms), 'Raum', 'Räume')} mit "
+                      f"{plural(people, 'Teilnehmer', 'Teilnehmern')}", "count": len(rooms)}
+    if isinstance(endpoints, int) and endpoints > 0:
+        return BUSY, {"busy": True, "reason": f"Videobridge: {plural(endpoints, 'Verbindung', 'Verbindungen')}",
+                      "count": endpoints}
+    for part in (rooms, endpoints):
+        if isinstance(part, CheckError):
+            return UNKNOWN, {"busy": True, "reason": f"nicht feststellbar: {part}", "count": 0}
+    if rooms is None and endpoints is None:
+        return FREE, {"busy": False, "reason": "läuft nicht", "count": 0}
+    return FREE, {"busy": False, "reason": "keine laufende Konferenz", "count": 0}
+
+
+def who(rooms):
+    out = []
+    for room in rooms:
+        people = []
+        for p in room.get("participants") or []:
+            entry = {"name": str(p.get("name") or "").strip() or "ohne Namen"}
+            if p.get("account") and not p.get("guest"):
+                entry["account"] = str(p["account"])
+            if p.get("guest"):
+                entry["guest"] = True
+            people.append(entry)
+        out.append({"room": str(room.get("room") or "") + AREA.get(room.get("area"), ""), "participants": people})
+    return {"rooms": out}
+
+
+def collect(fn, *args):
+    try:
+        return fn(*args)
+    except NotRunning:
+        return None
+    except CheckError as e:
+        return e
+
+
+def main(argv, env=os.environ, rooms_fn=prosody_rooms, jvb_fn=jvb_endpoints):
+    user = env.get("HAVORA_USER") or "hv-meet"
+    if argv[:1] == ["--who"]:
+        rooms = collect(rooms_fn, user)
+        if isinstance(rooms, CheckError):
+            print(f"Teilnehmer nicht feststellbar: {rooms}", file=sys.stderr)
+            return UNKNOWN
+        print(json.dumps(who(rooms or []), ensure_ascii=False))
+        return FREE
+    code, result = evaluate(collect(rooms_fn, user), collect(jvb_fn))
+    print(json.dumps(result, ensure_ascii=False))
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

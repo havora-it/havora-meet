@@ -1,3 +1,20 @@
+havora-meet (0.8.0) unstable; urgency=medium
+
+  * Belegt-Prüfung conferences (ADR 0058 Schritt 2, freehold-core#223, Art
+    call): bin/busy-conferences zählt Konferenz-, Gruppen- und Lobby-Räume
+    mit Teilnehmern aus Prosody (prosodyctl shell im Container, ohne Jicofo)
+    und die Verbindungen der Videobridge (/metrics auf 127.0.0.1:8097),
+    ohne Namen. Prosody zählt auch, wer allein im Raum wartet. Die Units
+    von Prosody, Jicofo, Videobridge, Weboberfläche, Asterisk und Jigasi
+    verweisen darauf; havora-core wertet sie ab 0.186.0 aus und hält damit
+    jeden Neustart auf, solange eine Konferenz läuft. Läuft beides nicht:
+    frei; nicht feststellbar: Exit 2.
+  * bin/who-conferences (who der Prüfung): Räume und Teilnehmer für den
+    Admin, Anzeigename, AD-Konto aus dem JWT, Gäste nur mit dem selbst
+    gewählten Namen; nur auf Anfrage.
+
+ -- Thorsten Spille <thorsten@spille-it.de>  Thu, 24 Dec 2026 01:30:00 +0100
+
 havora-meet (0.7.0) unstable; urgency=medium
 
   * Stufe window (ADR 0058): laufende Konferenzen.
